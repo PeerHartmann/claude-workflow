@@ -24,8 +24,27 @@ Die Entwicklung eines Features läuft in festen Phasen ab. Jede Phase hat eine k
 - Nach jeder Phase hält der Ablauf an.
 - In der Pause prüft ein Mensch das Ergebnis, zum Beispiel über die Änderungen im Versionsverlauf.
 - Manuelle Anpassungen sind ausdrücklich erlaubt.
-- Nach manuellen Anpassungen werden die Abnahmekriterien der Phase erneut geprüft.
-- Weiter geht es erst nach expliziter Freigabe.
+- Nach manuellen Anpassungen prüft der Mensch das Ergebnis erneut.
+- Die Abnahme macht ausschließlich der Mensch. Automatische Prüfungen sind derzeit nicht vorgesehen (siehe Offene Punkte).
+- Weiter geht es erst nach expliziter Freigabe. Die Freigabe markiert die Phase als `freigegeben` und löst den Commit aus.
+
+## Zustand und Log
+
+- Zustand steht im Abschnitt `## Workflow` der jeweiligen Story-Datei. Alle Phasen sind aufgeführt, jede mit einem Status:
+
+  ```
+  ## Workflow
+
+  - [x] spezifikation: freigegeben
+  - [ ] test: wartet auf Freigabe
+  - [ ] implementierung: offen
+  ```
+
+- Status: `offen`, `wartet auf Freigabe` (Phase gelaufen, Ergebnis noch nicht freigegeben), `freigegeben`.
+- Die nächste Phase ist die erste, die nicht `freigegeben` ist. Einen separaten Zeiger gibt es nicht.
+- Nur die Engine ändert diesen Abschnitt. Die Story-Datei ist für Agenten schreibgeschützt.
+- Jede Story-Datei beginnt mit einem YAML-Kopf, der die betroffenen Pakete nennt (`pakete: [backend, game]`).
+- Log: JSON Lines pro Story unter `.workflow/logs/NN-slug.jsonl`. Die Datei steht nicht unter Versionskontrolle und dient der Fehlersuche und Kostenkontrolle.
 
 ## Phase 1 im Detail
 
@@ -39,12 +58,14 @@ Die Entwicklung eines Features läuft in festen Phasen ab. Jede Phase hat eine k
 ## Rücksprünge
 
 - Nur definierte Rücksprünge sind zulässig: Von Test oder Implementierung zurück zur Spezifikation, wenn die Tests an der falschen Stelle stehen oder die Spezifikation fehlerhaft ist. Von der Implementierung zurück zur Test-Phase ist nicht vorgesehen; Änderungen an Tests laufen über die Spezifikation.
-- Die Zahl der Schleifen ist begrenzt. Danach endet der Ablauf mit dem Status „nicht abgeschlossen“ und einem Bericht.
+- Rücksprünge löst ein Mensch aus (`workflow back NN <phase>`). Sie setzen die genannte Phase und alle späteren auf `offen`. Die Historie bleibt erhalten, der Rücksprung erzeugt einen eigenen Commit.
+- Es gibt kein Schleifenlimit.
 
 ## Offene Punkte
 
 - Eine Review-Phase (Abgleich Umsetzung gegen Story, Spezifikation, Dokumentation und Architekturregeln) ist aus dem Ablauf herausgenommen. Ob und wann sie wieder aufgenommen wird, ist offen.
 - Eine End-to-End-Phase für Browser- und Handy-Verifikation kommt später.
+- Automatische Prüfungen pro Phase (Tests, Typprüfung, Lint, semantischer Prüf-Agent) kommen später. Bis dahin entscheidet der Mensch allein.
 
 ## Folgeschritte
 
