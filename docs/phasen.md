@@ -1,0 +1,53 @@
+# Vorgehensmodell: Phasen
+
+## Ziel
+
+Die Entwicklung eines Features läuft in festen Phasen ab. Jede Phase hat eine klar beschriebene Aufgabe, eine Rolle, Eingaben, Ergebnisse und Abnahmekriterien. Jede Phase endet mit einer Pause, in der ein Mensch das Ergebnis prüft und freigibt. Der Ablauf folgt diesem Modell und wird nicht spontan abgeändert.
+
+## Grundprinzipien
+
+- **Feste Reihenfolge.** Die Phasen laufen in der beschriebenen Reihenfolge. Der Ablauf ist nicht frei wählbar.
+- **Ein Ergebnis pro Phase.** Jede Phase liefert ein benanntes Artefakt, das in der Pause geprüft werden kann.
+- **Mensch entscheidet über Weitergehen.** Kein Übergang in die nächste Phase ohne explizite Freigabe.
+- **Nachvollziehbarkeit.** Jede Phase hinterlässt einen eigenen Commit. Alle Commits eines Features liegen auf einem eigenen Branch `story/NN-slug`.
+
+## Phasen
+
+| # | Phase | Rolle | Eingabe | Ergebnis | Abnahme |
+|---|---|---|---|---|---|
+| 1 | **Spezifikation** | Architekt | Userstory (`docs/stories/NN-slug.md`), bestehende Dokumentation (`ARCHITECTURE.md`, Paket-Doku) | Beschreibung der betroffenen Bereiche, Schnittstellen, Datenmodell und Testplan je Akzeptanzkriterium sowie die Projektdokumentation, die den Soll-Stand nach der Umsetzung beschreibt (soweit bekannt) | Jedes Akzeptanzkriterium ist durch mindestens einen geplanten Test abgedeckt, Architekturregeln sind eingehalten, Dokumentation beschreibt den geplanten Stand und widerspricht weder Story noch Architekturregeln. Implementierungsdetails sind bewusst ausgenommen |
+| 2 | **Test** | Testentwickler | Spezifikation | Tests, die zu diesem Zeitpunkt fehlschlagen | Tests sind vorhanden und schlagen aus fachlichen Gründen fehl, nicht wegen Syntaxfehlern |
+| 3 | **Implementierung** | Entwickler | Spezifikation, Tests | Umsetzung der Spezifikation | Alle Tests sind grün, Typprüfung und Linting sind ohne Fehler |
+
+## Pausen und Freigabe
+
+- Nach jeder Phase hält der Ablauf an.
+- In der Pause prüft ein Mensch das Ergebnis, zum Beispiel über die Änderungen im Versionsverlauf.
+- Manuelle Anpassungen sind ausdrücklich erlaubt.
+- Nach manuellen Anpassungen werden die Abnahmekriterien der Phase erneut geprüft.
+- Weiter geht es erst nach expliziter Freigabe.
+
+## Phase 1 im Detail
+
+- Zweck: Die Userstory technisch so festlegen, dass Test und Implementierung ohne weitere Designentscheidung möglich sind. Die Phase liefert zugleich die gesamte Projektdokumentation, die durch die Story entsteht.
+- Eingabe ist eine bereits vorhandene Userstory. Die Erstellung von Userstories ist nicht Teil dieses Modells.
+- Ablage der Userstories: zentral in `docs/stories/NN-slug.md`, die Nummerierung ist global und fortlaufend. Jede Story nennt im Kopf die betroffenen Pakete, z. B. `pakete: [backend, game, controller]`. So lassen sich Stories pro Modul filtern, ohne sie zu verschieben.
+- Die Dokumentation beschreibt den Soll-Stand nach der Umsetzung: Architektur, Schnittstellen (API), Datenmodell und das für Nutzer relevante Verhalten. Sie wird, soweit bekannt, vollständig in dieser Phase erstellt oder aktualisiert.
+- Nicht Teil der Dokumentation sind Implementierungsdetails. Diese werden als Docs-as-Code direkt im Code dokumentiert.
+- Ablage der Dokumentation: an den bestehenden Orten (`ARCHITECTURE.md`, `packages/*/ARCHITECTURE.md`).
+
+## Rücksprünge
+
+- Nur definierte Rücksprünge sind zulässig: Von Test oder Implementierung zurück zur Spezifikation, wenn die Tests an der falschen Stelle stehen oder die Spezifikation fehlerhaft ist. Von der Implementierung zurück zur Test-Phase ist nicht vorgesehen; Änderungen an Tests laufen über die Spezifikation.
+- Die Zahl der Schleifen ist begrenzt. Danach endet der Ablauf mit dem Status „nicht abgeschlossen“ und einem Bericht.
+
+## Offene Punkte
+
+- Eine Review-Phase (Abgleich Umsetzung gegen Story, Spezifikation, Dokumentation und Architekturregeln) ist aus dem Ablauf herausgenommen. Ob und wann sie wieder aufgenommen wird, ist offen.
+- Eine End-to-End-Phase für Browser- und Handy-Verifikation kommt später.
+
+## Folgeschritte
+
+1. **Vorgehensmodell** (dieses Dokument): abgestimmt, bevor der nächste Schritt beginnt.
+2. **Umsetzung als Code:** Das Modell wird später als Code formuliert. Der Code ist Dokumentation im Sinne von Docs-as-Code: Die Phasen, Rollen und Abnahmen liegen als versionierte Beschreibung im Projekt und erzeugen den Ablauf, statt ihn nur zu beschreiben.
+3. **Rollen:** Die Beschreibung der einzelnen Rollen folgt, nachdem das Modell steht. Es gibt drei Rollen (Architekt, Testentwickler, Entwickler).
