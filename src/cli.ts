@@ -5,6 +5,7 @@ import { createSdkRunner } from "./agent.js";
 import { createGit } from "./git.js";
 import { Engine, type RunOutcome } from "./engine.js";
 import { PHASES } from "./phases.js";
+import { nextPhase } from "./story.js";
 
 const USAGE = `Verwendung:
   workflow neu                      neue Story anlegen: Dialog zur Idee, danach Freigabe
@@ -99,6 +100,10 @@ async function runLoop(ask: Ask, nn: string, initial: RunOutcome): Promise<void>
     if (answer === "j") {
       const phase = await engine.approve(nn);
       console.log(`Phase "${phase}" freigegeben und committet.`);
+      if (!nextPhase((await engine.status(nn)).statuses)) {
+        console.log(describe({ kind: "abgeschlossen" }));
+        return;
+      }
       const more = (await ask("Nächste Phase starten? [j/n] ")).trim().toLowerCase();
       if (more !== "j") return;
       outcome = await engine.run(nn);
