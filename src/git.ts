@@ -24,6 +24,9 @@ export interface Git {
   commit(paths: "all" | string[], message: string): Promise<void>;
   /** Verwirft alle uncommitteten Änderungen und entfernt neue Dateien (ignorierte bleiben). */
   discardAll(): Promise<void>;
+  /** Anzahl Commits auf dem aktuellen Branch, die `base` nicht enthält. */
+  commitsAhead(base: string): Promise<number>;
+  deleteBranch(name: string): Promise<void>;
 }
 
 export function createGit(cwd: string): Git {
@@ -74,6 +77,12 @@ export function createGit(cwd: string): Git {
     async discardAll() {
       await git(cwd, ["reset", "--hard", "HEAD"]);
       await git(cwd, ["clean", "-fd"]);
+    },
+    async commitsAhead(base) {
+      return Number((await git(cwd, ["rev-list", "--count", `${base}..HEAD`])).trim());
+    },
+    async deleteBranch(name) {
+      await git(cwd, ["branch", "-D", name]);
     },
   };
 }

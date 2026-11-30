@@ -6,8 +6,13 @@ interface WriteRule {
   deny: string[];
 }
 
+/** Für alle Rollen erlaubt: das Entscheidungsprotokoll (liegt in .tmp/, nie im Commit). */
+export const PROTOCOL_GLOB = ".tmp/workflow/**";
+
 /** Schreibrechte pro Rolle. Lesen ist überall erlaubt. */
 export const WRITE_RULES: Record<RoleId, WriteRule> = {
+  // Die Story-Datei dieser Nummer kommt zur Laufzeit dazu (extraWrite).
+  entwurf: { write: [], deny: [] },
   architekt: {
     write: [
       "docs/specs/**",
@@ -37,21 +42,27 @@ export const WRITE_RULES: Record<RoleId, WriteRule> = {
 const NPM_CONTRACT = /^npm (run )?(test|typecheck|lint)$/;
 const GIT_READ = /^git (status|diff|log)( [\w\-./:@ ]*)?$/;
 const BASH_RULES: Record<RoleId, RegExp[]> = {
+  entwurf: [GIT_READ],
   architekt: [GIT_READ],
   testentwickler: [NPM_CONTRACT, GIT_READ],
   entwickler: [NPM_CONTRACT, GIT_READ],
 };
 const SHELL_META = /[;&|`$<>()\\\n]/;
 
-export function isWriteAllowed(role: RoleId, relPath: string): boolean {
+/**
+ * `extraWrite`: zusätzliche Globs, die nur für diesen Lauf gelten
+ * (z. B. die Story-Datei der aktuellen Nummer in der Phase Entwurf).
+ */
+export function isWriteAllowed(role: RoleId, relPath: string, extraWrite: string[] = []): boolean {
+  if (matchesGlob(relPath, PROTOCOL_GLOB)) return true;
   const rule = WRITE_RULES[role];
   if (rule.deny.some((g) => matchesGlob(relPath, g))) return false;
-  return rule.write.some((g) => matchesGlob(relPath, g));
+  return [...rule.write, ...extraWrite].some((g) => matchesGlob(relPath, g));
 }
 
 /** Dateien aus `files`, die die Rolle nicht schreiben darf. */
-export function violations(role: RoleId, files: string[]): string[] {
-  return files.filter((f) => !isWriteAllowed(role, f));
+export function violations(role: RoleId, files: string[], extraWrite: string[] = []): string[] {
+  return files.filter((f) => !isWriteAllowed(role, f, extraWrite));
 }
 
 export function isBashAllowed(role: RoleId, command: string): boolean {
@@ -72,6 +83,7 @@ export function decideTool(
   toolName: string,
   input: Record<string, unknown>,
   root: string,
+  extraWrite: string[] = [],
 ): ToolDecision {
   if (READ_TOOLS.has(toolName)) return ALLOW;
 
@@ -82,7 +94,7 @@ export function decideTool(
     if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
       return deny(`Schreiben außerhalb des Projekts ist verboten: ${raw}`);
     }
-    return isWriteAllowed(role, rel)
+    return isWriteAllowed(role, rel, extraWrite)
       ? ALLOW
       : deny(`Rolle "${role}" darf ${rel} nicht schreiben.`);
   }

@@ -6,15 +6,20 @@ Entwicklungswerkzeug, das das Vorgehensmodell aus `docs/phasen.md` ausführt. Es
 
 | Datei | Verantwortung |
 |---|---|
-| `src/phases.ts` | Phasen, Rollen, Abnahmen als typisierte Definition. Einzige ausführbare Quelle. |
+| `src/phases.ts` | Phasen (Entwurf, Spezifikation, Test, Implementierung), Rollen, Abnahmen, Modus (`auftrag` oder `dialog`). Einzige ausführbare Quelle. |
 | `src/story.ts` | Lesen und Schreiben des YAML-Kopfs (`pakete`) und des Abschnitts `## Workflow`. Reine Funktionen. |
 | `src/engine.ts` | Zustandsübergänge: `run`, `approve`, `redo`, `back`. Koordiniert Git, Agent und Log. |
 | `src/git.ts` | Git-Operationen über `git`-Aufrufe. Branch, Sauberkeit, Commits, Verwerfen. |
 | `src/rules.ts` | Schreibrechte pro Rolle, Bash-Allowlist, Entscheidung für Tool-Aufrufe. |
 | `src/agent.ts` | `AgentRunner`-Schnittstelle und die Anbindung an das Claude Agent SDK. |
-| `src/log.ts` | JSON-Lines-Log pro Story. |
-| `src/cli.ts` | Kommandozeile und Freigabe-Dialog im Terminal. |
-| `roles/*.md` | Systemprompts der Rollen (Architekt, Testentwickler, Entwickler). |
+| `src/log.ts` | JSON-Lines-Log pro Story unter `.workflow/logs/NN.jsonl`. |
+| `src/cli.ts` | Kommandozeile, Entwurf-Dialog und Freigabe-Dialog im Terminal. |
+| `roles/*.md` | Systemprompts der Rollen (Entwurf, Architekt, Testentwickler, Entwickler). |
+
+Zusätzliche Dateien zur Laufzeit:
+
+- `.workflow/sessions/NN-phase.json`: Session-ID der Phase, damit `nachbessern` sie fortsetzen kann.
+- `.tmp/workflow/NN-phase.md`: Entscheidungsprotokoll für die Pause. Ignoriert und nach Freigabe oder Verwerfen gelöscht.
 
 ## Zustand
 
@@ -22,11 +27,16 @@ Der Zustand liegt ausschließlich in der Story-Datei, Abschnitt `## Workflow`. E
 
 Status pro Phase: `offen`, `wartet auf Freigabe`, `freigegeben`.
 
+Vor dem Entwurf gibt es noch keine Story-Datei. Der Zustand ist dann „alles offen“, und die Engine legt die Datei im Dialog an.
+
 ## Ablauf
 
-- **`run NN`:** Legt beim ersten Start den Branch `story/NN-slug` aus `main` an. Verlangt ein sauberes Arbeitsverzeichnis, führt die Phase aus und prüft die Schreibrechte. Bei Erfolg steht die Phase auf `wartet auf Freigabe`, ohne Commit.
-- **`approve NN`:** Setzt die wartende Phase auf `freigegeben` und committet alles im Arbeitsverzeichnis als `NN: <phase>`.
-- **`redo NN`:** Verwirft alle uncommitteten Änderungen (`git reset --hard`, `git clean -fd`) und startet die Phase neu. Ignorierte Dateien wie die Logs bleiben.
+- **`neu`:** Vergibt die nächste freie Nummer (berücksichtigt Stories und angefangene Sessions) und startet den Entwurf-Dialog.
+- **Entwurf-Dialog:** Jede Nachricht ist ein Lauf des Entwurf-Agenten. Die Session wird über `resume` fortgesetzt, damit der Verlauf erhalten bleibt. Der Agent schreibt die Story-Datei selbst. Sobald sie existiert und der Branch noch nicht angelegt ist, legt die Engine `story/NN-slug` an und nimmt die Datei mit. `übernehmen` setzt die Phase auf `wartet auf Freigabe`, `beenden` pausiert.
+- **`run NN`:** Führt die nächste offene Phase aus. Dialogphasen liefern den Dialog zurück. Auftragsphasen verlangen ein sauberes Arbeitsverzeichnis, starten einen frischen Agenten, prüfen die Schreibrechte und setzen die Phase auf `wartet auf Freigabe`, ohne Commit.
+- **`approve NN`:** Setzt die wartende Phase auf `freigegeben`, committet alles im Arbeitsverzeichnis als `NN: <phase>` und entfernt Protokoll und Session der Phase.
+- **`nachbessern NN "…"`:** Setzt die Session der wartenden Phase fort. Fehlt sie, bekommt der Agent das Entscheidungsprotokoll als Kontext. Die Phase bleibt wartend. Verletzt der Lauf die Schreibrechte, geht sie auf `offen` zurück. Geprüft werden nur Dateien, die dieser Lauf verändert hat, damit manuelle Änderungen des Menschen nicht als Verstoß gelten.
+- **`redo NN`:** Verwirft alle uncommitteten Änderungen (`git reset --hard`, `git clean -fd`), entfernt Protokolle und Sessions der Nummer und löscht den Branch, wenn er keine Commits enthält. Danach startet die Phase neu. Ignorierte Dateien wie die Logs bleiben.
 - **`back NN <phase>`:** Setzt die Phase und alle späteren auf `offen`. Committet nur die Story-Datei als `NN: zurück zu <phase>`.
 
 ## Pfad-Durchsetzung
@@ -37,6 +47,10 @@ Zwei Ebenen:
 2. **Diff-Ebene:** Nach dem Lauf prüft die Engine alle geänderten Dateien (`git status`). Verstöße lassen die Phase auf `offen` und stehen im Log. Das fängt Schreibzugriffe ab, die über Bash erfolgen.
 
 Die Story-Datei prüft die Engine zusätzlich per Inhaltsvergleich, weil sie selbst zu den geänderten Dateien gehört.
+
+Ausnahmen:
+- Jede Rolle darf `.tmp/workflow/**` schreiben, das Entscheidungsprotokoll. Das Verzeichnis ist ignoriert und landet nie im Commit.
+- Die Rolle Entwurf darf nur `docs/stories/NN-*.md` schreiben. Die Erlaubnis gilt nur für diesen Lauf (`extraWrite`), weil der Slug erst im Dialog entsteht.
 
 ## Schnittstellen
 

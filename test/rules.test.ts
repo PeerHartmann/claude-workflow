@@ -39,6 +39,23 @@ describe("violations", () => {
   });
 });
 
+describe("Entwurf und Protokoll", () => {
+  it("erlaubt jeder Rolle das Entscheidungsprotokoll unter .tmp/workflow", () => {
+    expect(violations("entwickler", [".tmp/workflow/01-implementierung.md"])).toEqual([]);
+    expect(violations("entwurf", [".tmp/workflow/01-entwurf.md"])).toEqual([]);
+  });
+
+  it("erlaubt dem Entwurf nur die Story-Datei seiner Nummer", () => {
+    expect(violations("entwurf", ["docs/stories/02-spiel.md"], ["docs/stories/02-*.md"])).toEqual([]);
+    expect(violations("entwurf", ["docs/stories/01-anderes.md"], ["docs/stories/02-*.md"])).toEqual([
+      "docs/stories/01-anderes.md",
+    ]);
+    expect(violations("entwurf", ["docs/specs/02-spiel.md"], ["docs/stories/02-*.md"])).toEqual([
+      "docs/specs/02-spiel.md",
+    ]);
+  });
+});
+
 describe("isBashAllowed", () => {
   it("erlaubt die Vertragsbefehle und lesendes Git", () => {
     expect(isBashAllowed("entwickler", "npm test")).toBe(true);

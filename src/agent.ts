@@ -8,9 +8,16 @@ export interface AgentRequest {
   prompt: string;
   cwd: string;
   model?: string;
+  /** Session-ID einer früheren Phase oder eines früheren Dialogschritts, die fortgesetzt wird. */
+  resume?: string;
+  /** Zusätzliche Schreib-Globs für diesen Lauf. */
+  extraWrite?: string[];
 }
 
 export interface AgentResult {
+  /** Letzte Antwort des Agenten als Text. */
+  text: string;
+  sessionId: string;
   costUsd: number;
   durationMs: number;
 }
@@ -25,6 +32,8 @@ export function createSdkRunner(): AgentRunner {
   return {
     async run(req) {
       const started = Date.now();
+      let text = "";
+      let sessionId = "";
       let costUsd = 0;
       const stream = query({
         prompt: req.prompt,
@@ -32,17 +41,21 @@ export function createSdkRunner(): AgentRunner {
           cwd: req.cwd,
           systemPrompt: req.systemPrompt,
           model: req.model,
+          resume: req.resume,
           permissionMode: "default",
           allowedTools: ["Read", "Grep", "Glob"],
-          canUseTool: async (toolName, input) => decideTool(req.role, toolName, input, req.cwd),
+          canUseTool: async (toolName, input) =>
+            decideTool(req.role, toolName, input, req.cwd, req.extraWrite),
         },
       });
       for await (const message of stream) {
-        if (message.type === "result" && "total_cost_usd" in message) {
-          costUsd = message.total_cost_usd;
+        if (message.type === "result") {
+          sessionId = message.session_id;
+          if ("result" in message) text = message.result;
+          if ("total_cost_usd" in message) costUsd = message.total_cost_usd;
         }
       }
-      return { costUsd, durationMs: Date.now() - started };
+      return { text, sessionId, costUsd, durationMs: Date.now() - started };
     },
   };
 }

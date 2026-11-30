@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -17,7 +17,20 @@ beforeAll(() => {
 });
 
 const STORY_FILE = "docs/stories/01-test-story.md";
-const STORY = `---\npakete: [backend]\n---\n\n# Userstory 01: Test\n`;
+// Story 01 ist bereits entworfen, daher ist Entwurf freigegeben.
+const STORY = `---
+pakete: [backend]
+---
+
+# Userstory 01: Test
+
+## Workflow
+
+- [x] entwurf: freigegeben
+- [ ] spezifikation: offen
+- [ ] test: offen
+- [ ] implementierung: offen
+`;
 
 function git(root: string, args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" });
@@ -26,7 +39,7 @@ function git(root: string, args: string[]): string {
 function createRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "wf-"));
   git(root, ["init", "-q", "-b", "main"]);
-  writeFileSync(join(root, ".gitignore"), ".workflow/\n");
+  writeFileSync(join(root, ".gitignore"), ".workflow/\n.tmp/\n");
   mkdirSync(join(root, "docs/stories"), { recursive: true });
   writeFileSync(join(root, STORY_FILE), STORY);
   git(root, ["add", "-A"]);
@@ -39,40 +52,42 @@ function write(root: string, rel: string, content: string): void {
   writeFileSync(join(root, rel), content);
 }
 
+type Action = (req: AgentRequest) => void;
+
 /** Agent-Attrappe: führt pro Rolle eine Aktion im Repo aus und zeichnet die Aufrufe auf. */
-function fakeAgent(root: string, actions: Partial<Record<RoleId, (req: AgentRequest) => void>>) {
+function fakeAgent(actions: Partial<Record<RoleId, Action>>) {
   const calls: AgentRequest[] = [];
   const agent: AgentRunner = {
     async run(req) {
       calls.push(req);
       actions[req.role]?.(req);
-      return { costUsd: 0.01, durationMs: 1 };
+      return { text: `Antwort ${calls.length}`, sessionId: `s-${calls.length}`, costUsd: 0.01, durationMs: 1 };
     },
   };
-  return { agent, calls, root };
+  return { agent, calls };
 }
 
-const SPEC = (root: string) => () => write(root, "docs/specs/01-test-story.md", "# Spec\n");
-const TEST_OK = (root: string) => () => write(root, "packages/backend/src/room.test.ts", "test\n");
+const SPEC: Action = (r) => write(r.cwd, "docs/specs/01-test-story.md", "# Spec\n");
+const TEST_OK: Action = (r) => write(r.cwd, "packages/backend/src/room.test.ts", "test\n");
 
-function setup(actions: Partial<Record<RoleId, (req: AgentRequest) => void>>) {
+function setup(actions: Partial<Record<RoleId, Action>>) {
   const root = createRepo();
-  const fake = fakeAgent(root, actions);
-  const engine = new Engine({ root, git: createGit(root), agent: fake.agent });
-  return { root, engine, calls: fake.calls };
+  const { agent, calls } = fakeAgent(actions);
+  const engine = new Engine({ root, git: createGit(root), agent });
+  return { root, engine, calls };
 }
 
-function storyText(root: string): string {
-  return readFileSync(join(root, STORY_FILE), "utf8");
+function read(root: string, rel: string): string {
+  return readFileSync(join(root, rel), "utf8");
 }
 
-describe("Engine", () => {
+describe("Engine: Phasen der Story 01", () => {
   let root: string;
   let engine: Engine;
   let calls: AgentRequest[];
 
   beforeEach(() => {
-    ({ root, engine, calls } = setup({ architekt: (r) => SPEC(r.cwd)() }));
+    ({ root, engine, calls } = setup({ architekt: SPEC }));
   });
 
   it("führt die Phase aus, markiert sie als wartend und committet noch nicht", async () => {
@@ -81,7 +96,7 @@ describe("Engine", () => {
     expect(outcome).toEqual({ kind: "wartet", phase: "spezifikation" });
     expect(git(root, ["branch", "--show-current"]).trim()).toBe("story/01-test-story");
     expect(git(root, ["rev-list", "--count", "HEAD"]).trim()).toBe("1");
-    expect(storyText(root)).toContain("- [ ] spezifikation: wartet auf Freigabe");
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: wartet auf Freigabe");
     expect(calls).toHaveLength(1);
     expect(calls[0].role).toBe("architekt");
     expect(calls[0].prompt).toContain("Userstory");
@@ -93,7 +108,7 @@ describe("Engine", () => {
 
     expect(git(root, ["log", "-1", "--format=%s"]).trim()).toBe("01: spezifikation");
     expect(git(root, ["status", "--porcelain"]).trim()).toBe("");
-    expect(storyText(root)).toContain("- [x] spezifikation: freigegeben");
+    expect(read(root, STORY_FILE)).toContain("- [x] spezifikation: freigegeben");
   });
 
   it("nimmt manuelle Anpassungen in der Pause in den Freigabe-Commit auf", async () => {
@@ -107,7 +122,7 @@ describe("Engine", () => {
   it("meldet einen Verstoß gegen die Schreibrechte und lässt die Phase offen", async () => {
     ({ root, engine, calls } = setup({
       architekt: (r) => {
-        SPEC(r.cwd)();
+        SPEC(r);
         write(r.cwd, "packages/backend/src/room.ts", "// verboten\n");
       },
     }));
@@ -119,8 +134,8 @@ describe("Engine", () => {
       phase: "spezifikation",
       files: ["packages/backend/src/room.ts"],
     });
-    expect(storyText(root)).toContain("- [ ] spezifikation: offen");
-    expect(storyText(root)).not.toContain("wartet auf Freigabe");
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: offen");
+    expect(read(root, STORY_FILE)).not.toContain("wartet auf Freigabe");
   });
 
   it("verweigert den Start bei unsauberem Arbeitsverzeichnis", async () => {
@@ -135,7 +150,7 @@ describe("Engine", () => {
     await expect(engine.approve("01")).rejects.toThrow("Keine Phase wartet");
   });
 
-  it("gibt einen Hinweis an den Agenten weiter und redo verwirft Änderungen vor dem Neustart", async () => {
+  it("redo verwirft Änderungen und gibt den Hinweis an den Agenten weiter", async () => {
     await engine.run("01");
     write(root, "docs/specs/01-test-story.md", "# verworfen\n");
 
@@ -144,14 +159,13 @@ describe("Engine", () => {
     expect(outcome).toEqual({ kind: "wartet", phase: "spezifikation" });
     expect(calls).toHaveLength(2);
     expect(calls[1].prompt).toContain("Hinweis des Menschen: Bitte Schnittstelle präzisieren");
-    // Die manuelle Änderung ist weg, der Agent hat die Datei neu geschrieben.
-    expect(readFileSync(join(root, "docs/specs/01-test-story.md"), "utf8")).toBe("# Spec\n");
+    expect(read(root, "docs/specs/01-test-story.md")).toBe("# Spec\n");
   });
 
-  it("läuft Phasen nacheinander durch bis zum Abschluss", async () => {
+  it("läuft alle Phasen bis zum Abschluss durch", async () => {
     ({ root, engine, calls } = setup({
-      architekt: (r) => SPEC(r.cwd)(),
-      testentwickler: (r) => TEST_OK(r.cwd)(),
+      architekt: SPEC,
+      testentwickler: TEST_OK,
       entwickler: (r) => write(r.cwd, "packages/backend/src/room.ts", "export {};\n"),
     }));
 
@@ -177,16 +191,144 @@ describe("Engine", () => {
     await engine.back("01", "spezifikation");
 
     expect(git(root, ["log", "-1", "--format=%s"]).trim()).toBe("01: zurück zu spezifikation");
-    expect(storyText(root)).toContain("- [ ] spezifikation: offen");
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: offen");
     expect(git(root, ["status", "--porcelain"]).trim()).toBe("");
   });
 
   it("schreibt ein Log im JSON-Lines-Format", async () => {
     await engine.run("01");
-    const lines = readFileSync(join(root, ".workflow/logs/01-test-story.jsonl"), "utf8")
+    const events = read(root, ".workflow/logs/01.jsonl")
       .trim()
       .split("\n")
-      .map((l) => JSON.parse(l) as { event: string });
-    expect(lines.map((l) => l.event)).toEqual(["phase_start", "agent_fertig", "phase_wartet"]);
+      .map((l) => (JSON.parse(l) as { event: string }).event);
+    expect(events).toEqual(["phase_start", "agent_fertig", "phase_wartet"]);
+  });
+
+  it("nennt dem Agenten den Protokollpfad und speichert die Session", async () => {
+    await engine.run("01");
+
+    expect(calls[0].prompt).toContain(".tmp/workflow/01-spezifikation.md");
+    expect(JSON.parse(read(root, ".workflow/sessions/01-spezifikation.json"))).toEqual({ sessionId: "s-1" });
+  });
+
+  it("entfernt Protokoll und Session bei approve", async () => {
+    await engine.run("01");
+    write(root, ".tmp/workflow/01-spezifikation.md", "# Protokoll\n");
+    await engine.approve("01");
+
+    expect(existsSync(join(root, ".tmp/workflow/01-spezifikation.md"))).toBe(false);
+    expect(existsSync(join(root, ".workflow/sessions/01-spezifikation.json"))).toBe(false);
+  });
+
+  it("nachbessern setzt die Session der Phase fort und lässt die Phase wartend", async () => {
+    await engine.run("01");
+    const outcome = await engine.nachbessern("01", "Bitte die Schnittstelle genauer beschreiben");
+
+    expect(outcome).toEqual({ kind: "wartet", phase: "spezifikation" });
+    expect(calls[1].resume).toBe("s-1");
+    expect(calls[1].prompt).toContain("Bitte die Schnittstelle genauer beschreiben");
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: wartet auf Freigabe");
+  });
+
+  it("nachbessern ohne Session nutzt das Entscheidungsprotokoll als Kontext", async () => {
+    await engine.run("01");
+    write(root, ".tmp/workflow/01-spezifikation.md", "# Entschieden: REST statt WebSocket\n");
+    rmSession(root, "01-spezifikation");
+
+    await engine.nachbessern("01", "Bitte Fehlerfälle ergänzen");
+
+    expect(calls[1].resume).toBeUndefined();
+    expect(calls[1].prompt).toContain("Entschieden: REST statt WebSocket");
+  });
+
+  it("nachbessern ohne Session und Protokoll wirft einen Fehler", async () => {
+    await engine.run("01");
+    rmSession(root, "01-spezifikation");
+
+    await expect(engine.nachbessern("01", "x")).rejects.toThrow("Kein Kontext");
+  });
+
+  it("nachbessern mit Verstoß setzt die Phase zurück auf offen", async () => {
+    await engine.run("01");
+    ({ root, engine, calls } = setupExisting(root, {
+      architekt: (r) => write(r.cwd, "packages/backend/src/room.ts", "// verboten\n"),
+    }));
+    await engine.run("01").catch(() => undefined);
+
+    const outcome = await engine.nachbessern("01", "mach was");
+
+    expect(outcome.kind).toBe("verstoss");
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: offen");
   });
 });
+
+describe("Engine: Entwurf-Dialog", () => {
+  const STORY_02 = `---\npakete: [game]\n---\n\n# Userstory 02: Spiel starten\n\nAls Person am Bildschirm möchte ich das Spiel starten.\n`;
+
+  it("vergibt die nächste freie Nummer", async () => {
+    const { engine } = setup({});
+    expect(await engine.allocate()).toBe("02");
+  });
+
+  it("legt den Branch beim ersten Speichern an und übernimmt die Story", async () => {
+    const dialog: Action = (r) => write(r.cwd, "docs/stories/02-spiel-starten.md", STORY_02);
+    const { root, engine, calls } = setup({ entwurf: dialog });
+
+    const opening = await engine.dialogOpen("02");
+    expect(opening?.reply).toBe("Antwort 1");
+    expect(calls[0].extraWrite).toEqual(["docs/stories/02-*.md"]);
+    expect(git(root, ["branch", "--show-current"]).trim()).toBe("story/02-spiel-starten");
+
+    await engine.dialogFinish("02");
+    expect(read(root, "docs/stories/02-spiel-starten.md")).toContain("- [ ] entwurf: wartet auf Freigabe");
+
+    await engine.approve("02");
+    expect(git(root, ["log", "-1", "--format=%s"]).trim()).toBe("02: entwurf");
+  });
+
+  it("setzt die Session im Dialog fort", async () => {
+    const { engine, calls } = setup({ entwurf: (r) => write(r.cwd, "docs/stories/02-spiel-starten.md", STORY_02) });
+
+    await engine.dialogOpen("02");
+    await engine.dialogTurn("02", "Die Story soll Einzelspieler abdecken");
+
+    expect(calls[1].resume).toBe("s-1");
+    expect(calls[1].prompt).toContain("Die Story soll Einzelspieler abdecken");
+  });
+
+  it("meldet Schreibverstöße des Entwurfs als Warnung", async () => {
+    const { engine } = setup({
+      entwurf: (r) => write(r.cwd, "packages/backend/src/room.ts", "// verboten\n"),
+    });
+
+    const reply = await engine.dialogTurn("02");
+    expect(reply.warnings).toEqual(["Schreibrecht verletzt: packages/backend/src/room.ts"]);
+  });
+
+  it("redo verwirft den Entwurf, entfernt den leeren Branch und liefert den Dialog zurück", async () => {
+    const { root, engine } = setup({ entwurf: (r) => write(r.cwd, "docs/stories/02-spiel-starten.md", STORY_02) });
+    await engine.dialogOpen("02");
+
+    const outcome = await engine.redo("02");
+
+    expect(outcome).toEqual({ kind: "dialog", phase: "entwurf" });
+    expect(git(root, ["branch", "--show-current"]).trim()).toBe("main");
+    expect(git(root, ["branch", "--list", "story/02-spiel-starten"]).trim()).toBe("");
+    expect(existsSync(join(root, "docs/stories/02-spiel-starten.md"))).toBe(false);
+  });
+
+  it("run für eine unbekannte Nummer ohne Dialog wirft einen Fehler", async () => {
+    const { engine } = setup({});
+    await expect(engine.run("07")).rejects.toThrow("Keine Story 07");
+  });
+});
+
+function rmSession(root: string, name: string): void {
+  rmSync(join(root, ".workflow/sessions", `${name}.json`), { force: true });
+}
+
+/** Erzeugt einen neuen Engine-Lauf auf demselben Repo mit anderer Agent-Attrappe. */
+function setupExisting(root: string, actions: Partial<Record<RoleId, Action>>) {
+  const { agent, calls } = fakeAgent(actions);
+  return { root, engine: new Engine({ root, git: createGit(root), agent }), calls };
+}
