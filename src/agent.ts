@@ -12,6 +12,8 @@ export interface AgentRequest {
   resume?: string;
   /** Zusätzliche Schreib-Globs für diesen Lauf. */
   extraWrite?: string[];
+  /** Reasoning der Antworten zusammenfassen und zurückgeben. */
+  reasoning?: boolean;
 }
 
 export interface AgentResult {
@@ -20,6 +22,8 @@ export interface AgentResult {
   sessionId: string;
   costUsd: number;
   durationMs: number;
+  /** Zusammengefasstes Reasoning, nur wenn `reasoning` angefordert war. */
+  reasoning: string[];
 }
 
 /** Schnittstelle zum Agenten. Tests verwenden eine Attrappe. */
@@ -35,6 +39,7 @@ export function createSdkRunner(): AgentRunner {
       let text = "";
       let sessionId = "";
       let costUsd = 0;
+      const reasoning: string[] = [];
       const stream = query({
         prompt: req.prompt,
         options: {
@@ -42,6 +47,8 @@ export function createSdkRunner(): AgentRunner {
           systemPrompt: req.systemPrompt,
           model: req.model,
           resume: req.resume,
+          // Zusammengefasstes Denken anfordern. Das rohe Denken liefert die API nicht.
+          thinking: req.reasoning ? { type: "adaptive", display: "summarized" } : undefined,
           permissionMode: "default",
           allowedTools: ["Read", "Grep", "Glob"],
           canUseTool: async (toolName, input) =>
@@ -49,13 +56,20 @@ export function createSdkRunner(): AgentRunner {
         },
       });
       for await (const message of stream) {
+        if (message.type === "assistant" && req.reasoning) {
+          for (const block of message.message.content as { type: string; thinking?: string }[]) {
+            if (block.type === "thinking" && typeof block.thinking === "string") {
+              reasoning.push(block.thinking);
+            }
+          }
+        }
         if (message.type === "result") {
           sessionId = message.session_id;
           if ("result" in message) text = message.result;
           if ("total_cost_usd" in message) costUsd = message.total_cost_usd;
         }
       }
-      return { text, sessionId, costUsd, durationMs: Date.now() - started };
+      return { text, sessionId, costUsd, durationMs: Date.now() - started, reasoning };
     },
   };
 }

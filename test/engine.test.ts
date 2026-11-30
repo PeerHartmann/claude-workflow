@@ -61,7 +61,13 @@ function fakeAgent(actions: Partial<Record<RoleId, Action>>) {
     async run(req) {
       calls.push(req);
       actions[req.role]?.(req);
-      return { text: `Antwort ${calls.length}`, sessionId: `s-${calls.length}`, costUsd: 0.01, durationMs: 1 };
+      return {
+        text: `Antwort ${calls.length}`,
+        sessionId: `s-${calls.length}`,
+        costUsd: 0.01,
+        durationMs: 1,
+        reasoning: req.reasoning ? [`Denkstand ${calls.length}`] : [],
+      };
     },
   };
   return { agent, calls };
@@ -70,10 +76,10 @@ function fakeAgent(actions: Partial<Record<RoleId, Action>>) {
 const SPEC: Action = (r) => write(r.cwd, "docs/specs/01-test-story.md", "# Spec\n");
 const TEST_OK: Action = (r) => write(r.cwd, "packages/backend/src/room.test.ts", "test\n");
 
-function setup(actions: Partial<Record<RoleId, Action>>) {
+function setup(actions: Partial<Record<RoleId, Action>>, reasoning = false) {
   const root = createRepo();
   const { agent, calls } = fakeAgent(actions);
-  const engine = new Engine({ root, git: createGit(root), agent });
+  const engine = new Engine({ root, git: createGit(root), agent, reasoning });
   return { root, engine, calls };
 }
 
@@ -202,6 +208,29 @@ describe("Engine: Phasen der Story 01", () => {
       .split("\n")
       .map((l) => (JSON.parse(l) as { event: string }).event);
     expect(events).toEqual(["phase_start", "agent_fertig", "phase_wartet"]);
+  });
+
+  it("schreibt Reasoning nur mit Opt-in in ein eigenes Log", async () => {
+    ({ root, engine, calls } = setup({ architekt: SPEC }, true));
+    await engine.run("01");
+
+    expect(calls[0].reasoning).toBe(true);
+    const entries = read(root, ".workflow/logs/01.reasoning.jsonl")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { event: string; phase: string; blocks: string[] });
+    expect(entries).toEqual([
+      expect.objectContaining({ event: "reasoning", phase: "spezifikation", blocks: ["Denkstand 1"] }),
+    ]);
+    // Das Hauptlog bleibt unverändert, Reasoning steht nicht darin.
+    expect(read(root, ".workflow/logs/01.jsonl")).not.toContain("Denkstand");
+  });
+
+  it("schreibt ohne Opt-in kein Reasoning-Log", async () => {
+    await engine.run("01");
+
+    expect(calls[0].reasoning).toBe(false);
+    expect(existsSync(join(root, ".workflow/logs/01.reasoning.jsonl"))).toBe(false);
   });
 
   it("nennt dem Agenten den Protokollpfad und speichert die Session", async () => {

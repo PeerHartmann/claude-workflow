@@ -17,6 +17,8 @@ export interface EngineOptions {
   git: Git;
   agent: AgentRunner;
   mainBranch?: string;
+  /** Zusammengefasstes Reasoning der Agenten in `.workflow/logs/NN.reasoning.jsonl` schreiben. */
+  reasoning?: boolean;
 }
 
 /** Zustand einer Story. Vor dem Entwurf gibt es noch keine Datei, dann fehlen file, slug, branch und rel. */
@@ -145,6 +147,7 @@ export class Engine {
       model: def.model,
       resume: session,
       extraWrite: [storyGlob],
+      reasoning: this.opts.reasoning,
     });
     await this.saveSession(nn, def.id, res.sessionId);
     await log.write({
@@ -154,6 +157,7 @@ export class Engine {
       costUsd: res.costUsd,
       durationMs: res.durationMs,
     });
+    await this.logReasoning(nn, def, res.reasoning);
 
     const changed = (await this.git.changedFiles()).filter((f) => !f.startsWith(".tmp/"));
     const bad = violations(def.rolle, changed, [storyGlob]);
@@ -229,10 +233,12 @@ export class Engine {
       model: def.model,
       resume: session,
       extraWrite,
+      reasoning: this.opts.reasoning,
     });
     await this.saveSession(nn, phase, res.sessionId);
     const log = this.log(nn);
     await log.write({ event: "nachbessern", phase, text, costUsd: res.costUsd, durationMs: res.durationMs });
+    await this.logReasoning(nn, def, res.reasoning);
 
     // Nur Dateien, die dieser Lauf verändert hat. Vorher offene Änderungen des Menschen bleiben unberührt.
     const after = await this.git.changedFiles();
@@ -289,6 +295,7 @@ export class Engine {
       prompt: buildPrompt(s, def, { hinweis, protocolRel: protocol.rel }),
       cwd: this.root,
       model: def.model,
+      reasoning: this.opts.reasoning,
     });
     await this.saveSession(s.nn, phaseId, result.sessionId);
     await log.write({
@@ -298,6 +305,7 @@ export class Engine {
       costUsd: result.costUsd,
       durationMs: result.durationMs,
     });
+    await this.logReasoning(s.nn, def, result.reasoning);
 
     // Die Story-Datei gehört der Engine. Der Agent darf sie nicht verändern.
     const storyNow = await readFile(s.file, "utf8");
@@ -384,6 +392,17 @@ export class Engine {
 
   private log(nn: string): Log {
     return fileLog(join(this.root, LOGS_DIR, `${nn}.jsonl`));
+  }
+
+  /** Schreibt das Reasoning eines Agentenlaufs in ein eigenes Log. Ohne Option passiert nichts. */
+  private async logReasoning(nn: string, def: PhaseDef, reasoning: string[]): Promise<void> {
+    if (!this.opts.reasoning) return;
+    await fileLog(join(this.root, LOGS_DIR, `${nn}.reasoning.jsonl`)).write({
+      event: "reasoning",
+      phase: def.id,
+      rolle: def.rolle,
+      blocks: reasoning,
+    });
   }
 
   private async load(nn: string): Promise<StoryState> {

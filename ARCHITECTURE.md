@@ -20,6 +20,7 @@ Zusätzliche Dateien zur Laufzeit:
 
 - `.workflow/sessions/NN-phase.json`: Session-ID der Phase, damit `nachbessern` sie fortsetzen kann.
 - `.tmp/workflow/NN-phase.md`: Entscheidungsprotokoll für die Pause. Ignoriert und nach Freigabe oder Verwerfen gelöscht.
+- `.workflow/logs/NN.reasoning.jsonl`: zusammengefasstes Reasoning, nur mit `--reasoning`. Die Anforderung läuft über `thinking: { type: 'adaptive', display: 'summarized' }` im SDK. Die Engine gibt die Blöcke unverändert weiter und bewertet sie nicht.
 
 ## Zustand
 

@@ -13,16 +13,27 @@ const USAGE = `Verwendung:
   workflow nachbessern NN "…"       wartende Phase mit Anweisung nachbessern
   workflow redo NN [--hinweis "…"]  uncommittete Änderungen verwerfen, Phase neu starten
   workflow back NN <phase>          Phase und spätere auf offen setzen
-  workflow status NN                Status aller Phasen`;
+  workflow status NN                Status aller Phasen
+
+Option für alle Befehle:
+  --reasoning                       zusammengefasstes Reasoning nach .workflow/logs/NN.reasoning.jsonl schreiben`;
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { hinweis: { type: "string" } },
+  options: {
+    hinweis: { type: "string" },
+    reasoning: { type: "boolean", default: false },
+  },
 });
 const [command, nn, arg] = positionals;
 
 const root = process.cwd();
-const engine = new Engine({ root, git: createGit(root), agent: createSdkRunner() });
+const engine = new Engine({
+  root,
+  git: createGit(root),
+  agent: createSdkRunner(),
+  reasoning: values.reasoning,
+});
 
 type Ask = (q: string) => Promise<string>;
 
