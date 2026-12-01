@@ -6,6 +6,7 @@ import { createSdkRunner } from "./agent.js";
 import { createGit } from "./git.js";
 import { Engine, type Grant, type RunOutcome } from "./engine.js";
 import { PHASES } from "./phases.js";
+import { consoleProgress } from "./progress.js";
 import { nextPhase } from "./story.js";
 
 type Verstoss = Extract<RunOutcome, { kind: "verstoss" }>;
@@ -22,7 +23,8 @@ const USAGE = `Verwendung:
   workflow status NN                Status aller Phasen und offener Verstöße
 
 Option für alle Befehle:
-  --reasoning                       zusammengefasstes Reasoning nach .workflow/logs/NN.reasoning.jsonl schreiben`;
+  --reasoning                       zusammengefasstes Reasoning nach .workflow/logs/NN.reasoning.jsonl schreiben
+  --leise                           Schritte des Agenten nicht live anzeigen, nur die Zusammenfassung`;
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -30,6 +32,7 @@ const { positionals, values } = parseArgs({
     hinweis: { type: "string" },
     dauerhaft: { type: "boolean", default: false },
     reasoning: { type: "boolean", default: false },
+    leise: { type: "boolean", default: false },
   },
 });
 const [command, nn, arg] = positionals;
@@ -40,6 +43,7 @@ const engine = new Engine({
   git: createGit(root),
   agent: createSdkRunner(),
   reasoning: values.reasoning,
+  progress: consoleProgress({ live: !values.leise }),
 });
 
 type Ask = (q: string) => Promise<string>;

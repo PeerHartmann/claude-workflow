@@ -54,6 +54,7 @@ Bei `run` muss das Arbeitsverzeichnis sauber sein. Liegt eine wartende Phase vor
 - **Session:** `.workflow/sessions/NN-phase.json`. Darüber setzt `nachbessern` den Agenten fort.
 - **Freigaben:** temporär in `.workflow/grants/NN-phase.json` (nicht versioniert, mit der Phase gelöscht). Dauerhaft in `packages/workflow/permissions.json` (versioniert).
 - **Offener Verstoß:** `.workflow/pending/NN.json`, bis er freigegeben oder verworfen ist.
+- **Live-Anzeige:** Während eines Agentenlaufs zeigt die CLI Texte, Tool-Aufrufe und verweigerte Schreibversuche. Am Ende jedes Laufs folgt eine kurze Zusammenfassung. Mit `--leise` entfallen die einzelnen Schritte, die Zusammenfassung bleibt.
 - **Reasoning (optional):** Mit `--reasoning` schreibt die Engine das zusammengefasste Denken der Agenten nach `.workflow/logs/NN.reasoning.jsonl`, eine Zeile pro Agentenlauf. Ohne die Option entsteht die Datei nicht. Die API liefert nur eine Zusammenfassung des Denkens, nicht das vollständige.
 
 Beispiel: `npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 05 --reasoning`

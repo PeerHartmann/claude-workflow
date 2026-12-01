@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentRunner } from "./agent.js";
+import type { AgentRequest, AgentResult, AgentRunner } from "./agent.js";
 import type { Git } from "./git.js";
 import { fileLog, type Log } from "./log.js";
 import { phaseDef, type PhaseDef, type RoleId } from "./phases.js";
+import { type Progress, silentProgress } from "./progress.js";
 import {
   explainViolation,
   isForbidden,
@@ -27,6 +28,8 @@ export interface EngineOptions {
   mainBranch?: string;
   /** Zusammengefasstes Reasoning der Agenten in `.workflow/logs/NN.reasoning.jsonl` schreiben. */
   reasoning?: boolean;
+  /** Live-Anzeige der Agentenschritte und Zusammenfassung am Ende jedes Laufs. Standard: keine Ausgabe. */
+  progress?: Progress;
 }
 
 /** Zustand einer Story. Vor dem Entwurf gibt es noch keine Datei, dann fehlen file, slug, branch und rel. */
@@ -162,7 +165,7 @@ export class Engine {
     const log = this.log(nn);
 
     if (input) await log.write({ event: "dialog_user", text: input });
-    const res = await this.opts.agent.run({
+    const res = await this.runAgent(def, {
       role: def.rolle,
       systemPrompt: await this.roleprompt(def.rolle),
       prompt: buildDialogPrompt({
@@ -262,7 +265,7 @@ export class Engine {
     const context = session
       ? undefined
       : buildPrompt(s, def, { protocolRel: protocol.rel, protocolText });
-    const res = await this.opts.agent.run({
+    const res = await this.runAgent(def, {
       role: def.rolle,
       systemPrompt: await this.roleprompt(def.rolle),
       prompt: [context, `## Nachbesserung durch den Menschen\n${text}`, `Aktualisiere danach das Entscheidungsprotokoll unter ${protocol.rel}.`]
@@ -440,7 +443,7 @@ export class Engine {
 
     await log.write({ event: "phase_start", phase: phaseId, rolle: def.rolle, hinweis: hinweis ?? null });
     const extraWrite = await this.effectiveWrite(s.nn, def.rolle, phaseId);
-    const result = await this.opts.agent.run({
+    const result = await this.runAgent(def, {
       role: def.rolle,
       systemPrompt: await this.roleprompt(def.rolle),
       prompt: buildPrompt(s, def, { hinweis, protocolRel: protocol.rel }),
@@ -545,6 +548,30 @@ export class Engine {
 
   private log(nn: string): Log {
     return fileLog(join(this.root, LOGS_DIR, `${nn}.jsonl`));
+  }
+
+  /** Startet einen Agentenlauf und meldet Schritte live sowie eine Zusammenfassung am Ende. */
+  private async runAgent(def: PhaseDef, req: AgentRequest): Promise<AgentResult> {
+    const progress = this.opts.progress ?? silentProgress;
+    const tools: Record<string, number> = {};
+    progress.start(def.id, def.rolle);
+    const res = await this.opts.agent.run({
+      ...req,
+      onEvent: (event) => {
+        if (event.kind === "tool") tools[event.name] = (tools[event.name] ?? 0) + 1;
+        progress.event(def.id, def.rolle, event);
+      },
+    });
+    progress.summary({
+      phase: def.id,
+      rolle: def.rolle,
+      durationMs: res.durationMs,
+      costUsd: res.costUsd,
+      tools,
+      denied: res.denied,
+      text: res.text,
+    });
+    return res;
   }
 
   /** Schreibt das Reasoning eines Agentenlaufs in ein eigenes Log. Ohne Option passiert nichts. */
