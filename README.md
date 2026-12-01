@@ -19,7 +19,8 @@ npx --prefix packages/workflow tsx packages/workflow/src/cli.ts <befehl> <NN>
 | `nachbessern NN "…"` | Bessert die wartende Phase mit einer Anweisung nach. |
 | `redo NN` | Verwirft alle uncommitteten Änderungen und startet die Phase neu. |
 | `back NN <phase>` | Setzt die Phase und alle späteren auf `offen`. |
-| `status NN` | Zeigt den Status aller Phasen. |
+| `grant NN "<muster>" [--dauerhaft]` | Gibt einen offenen Regelverstoß frei: nur für diese Phase oder dauerhaft. |
+| `status NN` | Zeigt den Status aller Phasen und einen offenen Verstoß. |
 
 `NN` ist die Nummer der Story, z. B. `01` für `docs/stories/01-spiel-einrichten.md`.
 
@@ -51,6 +52,8 @@ Bei `run` muss das Arbeitsverzeichnis sauber sein. Liegt eine wartende Phase vor
 - **Log:** `.workflow/logs/NN.jsonl`, eine Zeile pro Ereignis mit Kosten und Dauer. Die Datei ist nicht versioniert und dient der Fehlersuche.
 - **Entscheidungsprotokoll:** `.tmp/workflow/NN-phase.md`. Es ist nur für die Pause gedacht, ignoriert und wird bei der Freigabe gelöscht.
 - **Session:** `.workflow/sessions/NN-phase.json`. Darüber setzt `nachbessern` den Agenten fort.
+- **Freigaben:** temporär in `.workflow/grants/NN-phase.json` (nicht versioniert, mit der Phase gelöscht). Dauerhaft in `packages/workflow/permissions.json` (versioniert).
+- **Offener Verstoß:** `.workflow/pending/NN.json`, bis er freigegeben oder verworfen ist.
 - **Reasoning (optional):** Mit `--reasoning` schreibt die Engine das zusammengefasste Denken der Agenten nach `.workflow/logs/NN.reasoning.jsonl`, eine Zeile pro Agentenlauf. Ohne die Option entsteht die Datei nicht. Die API liefert nur eine Zusammenfassung des Denkens, nicht das vollständige.
 
 Beispiel: `npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 05 --reasoning`
@@ -58,7 +61,13 @@ Beispiel: `npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 0
 ## Wenn etwas hängt
 
 - **"Arbeitsverzeichnis ist nicht sauber":** Committe oder verwirf die Änderungen (`redo`).
-- **"verletzt die Schreibrechte":** Der Agent hat außerhalb seiner Rolle geschrieben. Die Phase bleibt offen. Mit `redo` startest du sie neu, optional mit Hinweis.
+- **"verletzt die Schreibrechte":** Eine Datei liegt außerhalb der Rechte der Rolle, oder der Agent hat einen Schreibzugriff verweigert bekommen. Die Engine nennt Datei und Grund. Die Phase bleibt offen, der Verstoß wird gespeichert.
+  - Die Engine fragt dich je Datei: `[t]` temporär (nur diese Phase), `[d]` dauerhaft oder `[n]` nein. Das Muster schlägt die Engine vor (Ordner mit `/**`), du kannst es ändern.
+  - Dauerhafte Freigaben stehen in `packages/workflow/permissions.json` und gehen mit dem nächsten Phasen-Commit ein. Die Änderung ist in der Pause sichtbar.
+  - Ohne Freigabe: `redo` verwirft die Phase und startest sie neu.
+  - Dateien der Deny-Liste (z. B. Testdateien für den Entwickler) und die Story-Datei lassen sich nicht freigeben.
+  - Hat der Agent einen Schreibzugriff verweigert bekommen, setzt er nach der Freigabe die Phase fort.
+  - Nicht interaktiv: `grant NN "<muster>" [--dauerhaft]`, danach `run NN` oder `approve NN`.
 - **Rücksprung nötig:** `back NN <phase>`. Den Rücksprung hast du selbst ausgelöst, es gibt kein Limit.
 
 Die Rollen und ihre Rechte stehen in `roles/`. Das Modell dahinter steht in `docs/phasen.md`, die Architektur in `ARCHITECTURE.md`.

@@ -54,11 +54,15 @@ function write(root: string, rel: string, content: string): void {
 
 type Action = (req: AgentRequest) => void;
 
-/** Agent-Attrappe: führt pro Rolle eine Aktion im Repo aus und zeichnet die Aufrufe auf. */
-function fakeAgent(actions: Partial<Record<RoleId, Action>>) {
+/**
+ * Agent-Attrappe: führt pro Rolle eine Aktion im Repo aus und zeichnet die Aufrufe auf.
+ * `denials`: Schreibversuche, die beim ersten Lauf der Rolle verweigert werden.
+ */
+function fakeAgent(actions: Partial<Record<RoleId, Action>>, denials: Partial<Record<RoleId, string[]>> = {}) {
   const calls: AgentRequest[] = [];
   const agent: AgentRunner = {
     async run(req) {
+      const firstRun = !calls.some((c) => c.role === req.role);
       calls.push(req);
       actions[req.role]?.(req);
       return {
@@ -67,6 +71,7 @@ function fakeAgent(actions: Partial<Record<RoleId, Action>>) {
         costUsd: 0.01,
         durationMs: 1,
         reasoning: req.reasoning ? [`Denkstand ${calls.length}`] : [],
+        denied: firstRun ? (denials[req.role] ?? []) : [],
       };
     },
   };
@@ -76,9 +81,9 @@ function fakeAgent(actions: Partial<Record<RoleId, Action>>) {
 const SPEC: Action = (r) => write(r.cwd, "docs/specs/01-test-story.md", "# Spec\n");
 const TEST_OK: Action = (r) => write(r.cwd, "packages/backend/src/room.test.ts", "test\n");
 
-function setup(actions: Partial<Record<RoleId, Action>>, reasoning = false) {
+function setup(actions: Partial<Record<RoleId, Action>>, reasoning = false, denials = {}) {
   const root = createRepo();
-  const { agent, calls } = fakeAgent(actions);
+  const { agent, calls } = fakeAgent(actions, denials);
   const engine = new Engine({ root, git: createGit(root), agent, reasoning });
   return { root, engine, calls };
 }
@@ -138,7 +143,11 @@ describe("Engine: Phasen der Story 01", () => {
     expect(outcome).toEqual({
       kind: "verstoss",
       phase: "spezifikation",
+      role: "architekt",
       files: ["packages/backend/src/room.ts"],
+      blocked: [],
+      forbidden: [],
+      reasons: { "packages/backend/src/room.ts": expect.stringContaining("Schreibrechten der Rolle") },
     });
     expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: offen");
     expect(read(root, STORY_FILE)).not.toContain("wartet auf Freigabe");
@@ -361,3 +370,104 @@ function setupExisting(root: string, actions: Partial<Record<RoleId, Action>>) {
   const { agent, calls } = fakeAgent(actions);
   return { root, engine: new Engine({ root, git: createGit(root), agent }), calls };
 }
+
+describe("Engine: Regelverstoß und Freigabe", () => {
+  const VERBOTEN: Action = (r) => {
+    SPEC(r);
+    write(r.cwd, "packages/backend/src/room.ts", "// verboten\n");
+  };
+  const GRANT_TEMP = "packages/backend/src/**";
+
+  it("hält den Verstoß fest, auch nach erneutem Start", async () => {
+    const { root, engine } = setup({ architekt: VERBOTEN });
+    await engine.run("01");
+
+    expect(await engine.pending("01")).toEqual(
+      expect.objectContaining({ phase: "spezifikation", files: ["packages/backend/src/room.ts"] }),
+    );
+    expect(await engine.run("01")).toEqual(expect.objectContaining({ kind: "verstoss", phase: "spezifikation" }));
+    expect(existsSync(join(root, ".workflow/pending/01.json"))).toBe(true);
+  });
+
+  it("temporäre Freigabe lässt die Phase warten, ohne Permissions-Datei", async () => {
+    const { root, engine } = setup({ architekt: VERBOTEN });
+    await engine.run("01");
+
+    const outcome = await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "temporaer" }]);
+
+    expect(outcome).toEqual({ kind: "wartet", phase: "spezifikation" });
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: wartet auf Freigabe");
+    expect(await engine.pending("01")).toBeUndefined();
+    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+    expect(JSON.parse(read(root, ".workflow/grants/01-spezifikation.json"))).toEqual({ patterns: [GRANT_TEMP] });
+  });
+
+  it("dauerhafte Freigabe steht in permissions.json und geht mit dem Phasen-Commit ein", async () => {
+    const { root, engine } = setup({ architekt: VERBOTEN });
+    await engine.run("01");
+    await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "dauerhaft" }]);
+
+    expect(JSON.parse(read(root, "packages/workflow/permissions.json"))).toEqual({ architekt: [GRANT_TEMP] });
+    await engine.approve("01");
+    expect(git(root, ["show", "--name-only", "--format=", "HEAD"])).toContain("packages/workflow/permissions.json");
+    expect(existsSync(join(root, ".workflow/grants/01-spezifikation.json"))).toBe(false);
+  });
+
+  it("Teilfreigabe lässt die übrigen Dateien als Verstoß stehen", async () => {
+    const { engine } = setup({
+      architekt: (r) => {
+        SPEC(r);
+        write(r.cwd, "packages/backend/src/room.ts", "x\n");
+        write(r.cwd, "packages/game/src/main.ts", "y\n");
+      },
+    });
+    await engine.run("01");
+
+    const outcome = await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "temporaer" }]);
+
+    expect(outcome).toEqual(expect.objectContaining({ kind: "verstoss", files: ["packages/game/src/main.ts"] }));
+  });
+
+  it("verweigerter Schreibversuch: nach Freigabe setzt der Agent die Phase fort", async () => {
+    const { root, engine, calls } = setup({ architekt: SPEC }, false, { architekt: ["docs/extra.md"] });
+    const outcome = await engine.run("01");
+
+    expect(outcome).toEqual(expect.objectContaining({ kind: "verstoss", blocked: ["docs/extra.md"] }));
+    expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: offen");
+
+    const after = await engine.grant("01", [{ pattern: "docs/**", scope: "temporaer" }]);
+
+    expect(after).toEqual({ kind: "wartet", phase: "spezifikation" });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].resume).toBe("s-1");
+    expect(calls[1].prompt).toContain("Die Schreibrechte wurden erweitert (docs/extra.md)");
+    expect(calls[1].extraWrite).toContain("docs/**");
+    expect(await engine.pending("01")).toBeUndefined();
+  });
+
+  it("redo entfernt temporäre Freigaben und den offenen Verstoß", async () => {
+    const { root, engine } = setup({ architekt: VERBOTEN });
+    await engine.run("01");
+    await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "temporaer" }]);
+
+    await engine.redo("01");
+
+    expect(existsSync(join(root, ".workflow/grants/01-spezifikation.json"))).toBe(false);
+  });
+
+  it("approve entfernt temporäre Freigaben der Phase", async () => {
+    const { root, engine } = setup({ architekt: VERBOTEN });
+    await engine.run("01");
+    await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "temporaer" }]);
+
+    await engine.approve("01");
+
+    expect(existsSync(join(root, ".workflow/grants/01-spezifikation.json"))).toBe(false);
+  });
+
+  it("grant ohne offenen Verstoß wirft einen Fehler", async () => {
+    const { engine } = setup({ architekt: SPEC });
+    await engine.run("01");
+    await expect(engine.grant("01", [{ pattern: "x/**", scope: "temporaer" }])).rejects.toThrow("Kein offener Verstoß");
+  });
+});

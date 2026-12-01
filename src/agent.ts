@@ -24,6 +24,8 @@ export interface AgentResult {
   durationMs: number;
   /** Zusammengefasstes Reasoning, nur wenn `reasoning` angefordert war. */
   reasoning: string[];
+  /** Schreibversuche, die die Rollenregeln verweigert haben (relative Pfade). */
+  denied: string[];
 }
 
 /** Schnittstelle zum Agenten. Tests verwenden eine Attrappe. */
@@ -40,6 +42,7 @@ export function createSdkRunner(): AgentRunner {
       let sessionId = "";
       let costUsd = 0;
       const reasoning: string[] = [];
+      const denied: string[] = [];
       const stream = query({
         prompt: req.prompt,
         options: {
@@ -51,8 +54,13 @@ export function createSdkRunner(): AgentRunner {
           thinking: req.reasoning ? { type: "adaptive", display: "summarized" } : undefined,
           permissionMode: "default",
           allowedTools: ["Read", "Grep", "Glob"],
-          canUseTool: async (toolName, input) =>
-            decideTool(req.role, toolName, input, req.cwd, req.extraWrite),
+          canUseTool: async (toolName, input) => {
+            const decision = decideTool(req.role, toolName, input, req.cwd, req.extraWrite);
+            if (decision.behavior === "deny" && decision.path && !denied.includes(decision.path)) {
+              denied.push(decision.path);
+            }
+            return decision;
+          },
         },
       });
       for await (const message of stream) {
@@ -69,7 +77,7 @@ export function createSdkRunner(): AgentRunner {
           if ("total_cost_usd" in message) costUsd = message.total_cost_usd;
         }
       }
-      return { text, sessionId, costUsd, durationMs: Date.now() - started, reasoning };
+      return { text, sessionId, costUsd, durationMs: Date.now() - started, reasoning, denied };
     },
   };
 }

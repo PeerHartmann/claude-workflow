@@ -1,12 +1,20 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentRunner } from "./agent.js";
 import type { Git } from "./git.js";
 import { fileLog, type Log } from "./log.js";
 import { phaseDef, type PhaseDef, type RoleId } from "./phases.js";
-import { violations } from "./rules.js";
+import {
+  explainViolation,
+  isForbidden,
+  isWriteAllowed,
+  parsePermissions,
+  PERMISSIONS_REL,
+  type Permissions,
+  violations,
+} from "./rules.js";
 import { getStatuses, nextPhase, parsePakete, resetFrom, setStatuses, type Statuses } from "./story.js";
 
 const ROLES_DIR = fileURLToPath(new URL("../roles/", import.meta.url));
@@ -40,9 +48,27 @@ interface ExistingStory extends StoryState {
   rel: string;
 }
 
+/** Offener Regelverstoß einer Phase. Bleibt bestehen, bis der Mensch ihn freigibt oder verwirft. */
+export interface PendingState {
+  phase: string;
+  role: RoleId;
+  /** Alle Dateien, die noch nicht erlaubt sind. */
+  files: string[];
+  /** Dateien, deren Schreibversuch der Agent verweigert bekam. Er muss danach weiterarbeiten. */
+  blocked: string[];
+  /** Dateien, für die keine Freigabe möglich ist (Deny-Liste, Story-Datei, Permissions-Datei). */
+  forbidden: string[];
+  reasons: Record<string, string>;
+}
+
+export interface Grant {
+  pattern: string;
+  scope: "temporaer" | "dauerhaft";
+}
+
 export type RunOutcome =
   | { kind: "wartet"; phase: string }
-  | { kind: "verstoss"; phase: string; files: string[] }
+  | ({ kind: "verstoss" } & PendingState)
   | { kind: "dialog"; phase: string }
   | { kind: "abgeschlossen" };
 
@@ -54,6 +80,8 @@ export interface DialogReply {
 const PROTOCOL_DIR = ".tmp/workflow";
 const SESSIONS_DIR = ".workflow/sessions";
 const LOGS_DIR = ".workflow/logs";
+const GRANTS_DIR = ".workflow/grants";
+const PENDING_DIR = ".workflow/pending";
 
 export class Engine {
   private readonly main: string;
@@ -97,6 +125,8 @@ export class Engine {
     const next = nextPhase(s.statuses);
     if (!next) return { kind: "abgeschlossen" };
     if (s.statuses[next] === "wartet auf Freigabe") return { kind: "wartet", phase: next };
+    const pending = await this.pending(nn);
+    if (pending && pending.phase === next) return { kind: "verstoss", ...pending };
 
     if (phaseDef(next).modus === "dialog") {
       if (!s.file && !(await this.hasSession(nn, next))) {
@@ -210,6 +240,12 @@ export class Engine {
     const s = existing(await this.load(nn));
     const phase = waitingPhase(s);
     await this.requireBranch(s);
+    return this.continuePhase(s, phase, text);
+  }
+
+  /** Setzt eine Phase mit dem Agenten fort: bei Nachbesserung (wartend) oder nach erteilter Freigabe (offen). */
+  private async continuePhase(s: ExistingStory, phase: string, text: string): Promise<RunOutcome> {
+    const nn = s.nn;
     const def = phaseDef(phase);
     const session = await this.readSession(nn, phase);
     const protocol = protocolPath(nn, phase);
@@ -218,7 +254,10 @@ export class Engine {
       throw new Error("Kein Kontext für die Nachbesserung: weder Session noch Entscheidungsprotokoll gefunden.");
     }
 
-    const extraWrite = def.rolle === "entwurf" ? [`docs/stories/${nn}-*.md`] : [];
+    const extraWrite = [
+      ...(def.rolle === "entwurf" ? [`docs/stories/${nn}-*.md`] : []),
+      ...(await this.effectiveWrite(nn, def.rolle, phase)),
+    ];
     const before = await snapshot(this.root, await this.git.changedFiles());
     const context = session
       ? undefined
@@ -244,15 +283,126 @@ export class Engine {
     const after = await this.git.changedFiles();
     const now = await snapshot(this.root, after);
     const changedByAgent = after.filter((f) => before.get(f) !== now.get(f));
-    const bad = violations(def.rolle, changedByAgent, extraWrite);
-    if (bad.length > 0) {
-      await log.write({ event: "verstoss", phase, files: bad });
+    const bad = violations(
+      def.rolle,
+      changedByAgent.filter((f) => f !== PERMISSIONS_REL),
+      extraWrite,
+    );
+    if (bad.length > 0 || res.denied.length > 0) {
+      const outcome = await this.verstoss(s, phase, def.rolle, unique([...bad, ...res.denied]), res.denied);
       await writeFile(s.file, setStatuses(await readFile(s.file, "utf8"), { ...s.statuses, [phase]: "offen" }));
-      return { kind: "verstoss", phase, files: bad };
+      return outcome;
     }
     const storyNow = await readFile(s.file, "utf8");
     await writeFile(s.file, setStatuses(storyNow, { ...s.statuses, [phase]: "wartet auf Freigabe" }));
     return { kind: "wartet", phase };
+  }
+
+  /** Offener Verstoß einer Phase, oder undefined. */
+  async pending(nn: string): Promise<PendingState | undefined> {
+    const raw = await readFileOrUndefined(join(this.root, PENDING_DIR, `${nn}.json`));
+    return raw ? (JSON.parse(raw) as PendingState) : undefined;
+  }
+
+  /**
+   * Gibt Dateien eines offenen Verstoßes frei. `temporaer` gilt nur für diese Phase,
+   * `dauerhaft` steht in permissions.json und wird mit dem Phasen-Commit committet.
+   * Danach wird neu geprüft: Blieb alles erlaubt, läuft die Phase weiter oder wartet auf Freigabe.
+   */
+  async grant(nn: string, grants: Grant[]): Promise<RunOutcome> {
+    const s = existing(await this.load(nn));
+    const p = await this.pending(nn);
+    if (!p) throw new Error("Kein offener Verstoß.");
+    await this.requireBranch(s);
+
+    const permanent = grants.filter((g) => g.scope === "dauerhaft").map((g) => g.pattern);
+    const temporary = grants.filter((g) => g.scope === "temporaer").map((g) => g.pattern);
+    if (permanent.length > 0) {
+      const perms = await this.permissions();
+      perms[p.role] = unique([...(perms[p.role] ?? []), ...permanent]);
+      const file = join(this.root, PERMISSIONS_REL);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, `${JSON.stringify(perms, null, 2)}\n`);
+    }
+    if (temporary.length > 0) {
+      const file = join(this.root, GRANTS_DIR, `${nn}-${p.phase}.json`);
+      const current = await this.temporaryGrants(nn, p.phase);
+      await mkdir(join(this.root, GRANTS_DIR), { recursive: true });
+      await writeFile(file, JSON.stringify({ patterns: unique([...current, ...temporary]) }));
+    }
+    await this.log(nn).write({ event: "freigabe", phase: p.phase, grants });
+
+    const extra = await this.effectiveWrite(nn, p.role, p.phase);
+    const remaining = violations(p.role, p.files, extra);
+    if (remaining.length > 0) {
+      return this.verstoss(s, p.phase, p.role, remaining, p.blocked, p.forbidden);
+    }
+
+    if (p.blocked.length > 0) {
+      // Der Agent hat Schreibversuche verweigert bekommen. Er setzt die Phase mit erweiterten Rechten fort.
+      const outcome = await this.continuePhase(
+        s,
+        p.phase,
+        `Die Schreibrechte wurden erweitert (${p.blocked.join(", ")}). Setze die Phase fort und schreibe die bisher verweigerten Dateien.`,
+      );
+      if (outcome.kind === "wartet") await rm(join(this.root, PENDING_DIR, `${nn}.json`), { force: true });
+      return outcome;
+    }
+
+    await rm(join(this.root, PENDING_DIR, `${nn}.json`), { force: true });
+    const storyNow = await readFile(s.file, "utf8");
+    await writeFile(s.file, setStatuses(storyNow, { ...s.statuses, [p.phase]: "wartet auf Freigabe" }));
+    await this.log(nn).write({ event: "phase_wartet", phase: p.phase });
+    return { kind: "wartet", phase: p.phase };
+  }
+
+  /**
+   * Legt den offenen Verstoß ab, damit er nach einem Neustart der CLI noch gemeldet wird.
+   * `files` enthält alle Dateien, die noch nicht erlaubt sind (inklusive der verweigerten).
+   */
+  private async verstoss(
+    s: ExistingStory,
+    phase: string,
+    role: RoleId,
+    files: string[],
+    blocked: string[],
+    forbiddenExtra: string[] = [],
+  ): Promise<RunOutcome> {
+    const all = unique(files);
+    const forbidden = unique([
+      ...forbiddenExtra,
+      ...all.filter((f) => f === s.rel || f === PERMISSIONS_REL || isForbidden(role, f)),
+    ]);
+    const reasons = Object.fromEntries(
+      all.map((f) => [
+        f,
+        f === s.rel
+          ? "Story-Datei gehört der Engine und darf nicht vom Agenten geändert werden"
+          : f === PERMISSIONS_REL
+            ? "Freigaben werden über den Befehl grant gesetzt, nicht vom Agenten"
+            : explainViolation(role, f),
+      ]),
+    );
+    const pending: PendingState = { phase, role, files: all, blocked: unique(blocked), forbidden, reasons };
+    await mkdir(join(this.root, PENDING_DIR), { recursive: true });
+    await writeFile(join(this.root, PENDING_DIR, `${s.nn}.json`), JSON.stringify(pending, null, 2));
+    await this.log(s.nn).write({ event: "verstoss", phase, role, files: all, blocked: pending.blocked });
+    return { kind: "verstoss", ...pending };
+  }
+
+  /** Dauerhafte Freigaben (permissions.json) plus temporäre dieser Phase. */
+  private async effectiveWrite(nn: string, role: RoleId, phase: string): Promise<string[]> {
+    const perms = await this.permissions();
+    return [...(perms[role] ?? []), ...(await this.temporaryGrants(nn, phase))];
+  }
+
+  private async temporaryGrants(nn: string, phase: string): Promise<string[]> {
+    const raw = await readFileOrUndefined(join(this.root, GRANTS_DIR, `${nn}-${phase}.json`));
+    return raw ? (JSON.parse(raw) as { patterns: string[] }).patterns : [];
+  }
+
+  private async permissions(): Promise<Permissions> {
+    return parsePermissions((await readFileOrUndefined(join(this.root, PERMISSIONS_REL))) ?? "");
   }
 
   /** Verwirft alle uncommitteten Änderungen, entfernt Protokolle und Sessions und startet neu. */
@@ -289,12 +439,14 @@ export class Engine {
     await mkdir(join(this.root, PROTOCOL_DIR), { recursive: true });
 
     await log.write({ event: "phase_start", phase: phaseId, rolle: def.rolle, hinweis: hinweis ?? null });
+    const extraWrite = await this.effectiveWrite(s.nn, def.rolle, phaseId);
     const result = await this.opts.agent.run({
       role: def.rolle,
       systemPrompt: await this.roleprompt(def.rolle),
       prompt: buildPrompt(s, def, { hinweis, protocolRel: protocol.rel }),
       cwd: this.root,
       model: def.model,
+      extraWrite,
       reasoning: this.opts.reasoning,
     });
     await this.saveSession(s.nn, phaseId, result.sessionId);
@@ -309,12 +461,11 @@ export class Engine {
 
     // Die Story-Datei gehört der Engine. Der Agent darf sie nicht verändern.
     const storyNow = await readFile(s.file, "utf8");
-    const changed = (await this.git.changedFiles()).filter((f) => f !== s.rel);
-    const bad = violations(def.rolle, changed);
+    const changed = (await this.git.changedFiles()).filter((f) => f !== s.rel && f !== PERMISSIONS_REL);
+    const bad = violations(def.rolle, changed, extraWrite);
     if (storyNow !== s.text) bad.unshift(s.rel);
-    if (bad.length > 0) {
-      await log.write({ event: "verstoss", phase: phaseId, files: bad });
-      return { kind: "verstoss", phase: phaseId, files: bad };
+    if (bad.length > 0 || result.denied.length > 0) {
+      return this.verstoss(s, phaseId, def.rolle, unique([...bad, ...result.denied]), result.denied);
     }
 
     await writeFile(s.file, setStatuses(storyNow, { ...s.statuses, [phaseId]: "wartet auf Freigabe" }));
@@ -358,6 +509,8 @@ export class Engine {
     };
     await remove(PROTOCOL_DIR, ".md");
     await remove(SESSIONS_DIR, ".json");
+    await remove(GRANTS_DIR, ".json");
+    if (!phase) await rm(join(this.root, PENDING_DIR, `${nn}.json`), { force: true });
   }
 
   private async roleprompt(rolle: RoleId): Promise<string> {
@@ -438,6 +591,10 @@ function waitingPhase(s: StoryState): string {
     throw new Error("Keine Phase wartet auf Freigabe.");
   }
   return next;
+}
+
+function unique(values: string[]): string[] {
+  return [...new Set(values)];
 }
 
 function protocolPath(nn: string, phase: string): { rel: string } {

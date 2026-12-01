@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { decideTool, isBashAllowed, violations } from "../src/rules.js";
+import {
+  decideTool,
+  explainViolation,
+  isBashAllowed,
+  isForbidden,
+  parsePermissions,
+  violations,
+} from "../src/rules.js";
 
 const ROOT = "/repo";
 
@@ -96,5 +103,55 @@ describe("decideTool", () => {
 
   it("verweigert unbekannte Werkzeuge", () => {
     expect(decideTool("entwickler", "WebFetch", { url: "https://x" }, ROOT).behavior).toBe("deny");
+  });
+});
+
+describe("dauerhafte Freigaben", () => {
+  it("parsePermissions liest Rollen und Muster, leerer Text ist leer", () => {
+    expect(parsePermissions("")).toEqual({});
+    expect(parsePermissions('{"entwickler":["container/**"]}')).toEqual({ entwickler: ["container/**"] });
+  });
+
+  it("parsePermissions lehnt unbekannte Rollen und falsche Typen ab", () => {
+    expect(() => parsePermissions('{"hacker":["x"]}')).toThrow("unbekannte Rolle");
+    expect(() => parsePermissions('{"entwickler":"x"}')).toThrow("Liste von Mustern");
+    expect(() => parsePermissions("[]")).toThrow("erwartet ein Objekt");
+  });
+
+  it("erweitert die Schreibrechte um die Freigabe", () => {
+    const freigabe = ["container/**", ".dockerignore"];
+    expect(violations("entwickler", ["container/Dockerfile", ".dockerignore"], freigabe)).toEqual([]);
+    expect(violations("entwickler", ["container/Dockerfile"])).toEqual(["container/Dockerfile"]);
+  });
+
+  it("Deny-Liste bleibt auch mit Freigabe hart", () => {
+    expect(violations("entwickler", ["container/test/build.test.mjs"], ["container/**"])).toEqual([
+      "container/test/build.test.mjs",
+    ]);
+    expect(isForbidden("entwickler", "packages/backend/src/a.test.ts")).toBe(true);
+    expect(isForbidden("entwickler", "container/Dockerfile")).toBe(false);
+  });
+
+  it("explainViolation nennt Grund und erlaubte Pfade", () => {
+    expect(explainViolation("entwickler", "container/Dockerfile")).toContain('nicht in den Schreibrechten der Rolle "entwickler"');
+    expect(explainViolation("entwickler", "packages/backend/src/a.test.ts")).toContain("ausdrücklich verboten");
+  });
+});
+
+describe("Build und Schreibverweigerung", () => {
+  it("erlaubt npm run build im Vertrag", () => {
+    expect(isBashAllowed("entwickler", "npm run build")).toBe(true);
+    expect(isBashAllowed("testentwickler", "npm run build")).toBe(true);
+  });
+
+  it("gibt den Pfad bei verweigertem Schreibzugriff zurück", () => {
+    expect(decideTool("entwickler", "Write", { file_path: "container/Dockerfile" }, ROOT)).toEqual({
+      behavior: "deny",
+      message: 'Rolle "entwickler" darf container/Dockerfile nicht schreiben.',
+      path: "container/Dockerfile",
+    });
+    expect(decideTool("entwickler", "Write", { file_path: "container/Dockerfile" }, ROOT, ["container/**"])).toEqual({
+      behavior: "allow",
+    });
   });
 });

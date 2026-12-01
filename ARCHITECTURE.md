@@ -20,6 +20,9 @@ Zusätzliche Dateien zur Laufzeit:
 
 - `.workflow/sessions/NN-phase.json`: Session-ID der Phase, damit `nachbessern` sie fortsetzen kann.
 - `.tmp/workflow/NN-phase.md`: Entscheidungsprotokoll für die Pause. Ignoriert und nach Freigabe oder Verwerfen gelöscht.
+- `.workflow/pending/NN.json`: offener Regelverstoß einer Phase (Dateien, Gründe, verweigerte Schreibversuche). Bleibt über Neustarts der CLI erhalten.
+- `.workflow/grants/NN-phase.json`: temporäre Schreibfreigaben für diese Phase. Ignoriert, mit der Phase gelöscht.
+- `packages/workflow/permissions.json`: dauerhafte Schreibfreigaben je Rolle. Wird von `grant --dauerhaft` geschrieben und mit dem Phasen-Commit committet. Die Engine prüft die Datei, der Agent darf sie nicht schreiben.
 - `.workflow/logs/NN.reasoning.jsonl`: zusammengefasstes Reasoning, nur mit `--reasoning`. Die Anforderung läuft über `thinking: { type: 'adaptive', display: 'summarized' }` im SDK. Die Engine gibt die Blöcke unverändert weiter und bewertet sie nicht.
 
 ## Zustand
@@ -37,7 +40,8 @@ Vor dem Entwurf gibt es noch keine Story-Datei. Der Zustand ist dann „alles of
 - **`run NN`:** Führt die nächste offene Phase aus. Dialogphasen liefern den Dialog zurück. Auftragsphasen verlangen ein sauberes Arbeitsverzeichnis, starten einen frischen Agenten, prüfen die Schreibrechte und setzen die Phase auf `wartet auf Freigabe`, ohne Commit.
 - **`approve NN`:** Setzt die wartende Phase auf `freigegeben`, committet alles im Arbeitsverzeichnis als `NN: <phase>` und entfernt Protokoll und Session der Phase.
 - **`nachbessern NN "…"`:** Setzt die Session der wartenden Phase fort. Fehlt sie, bekommt der Agent das Entscheidungsprotokoll als Kontext. Die Phase bleibt wartend. Verletzt der Lauf die Schreibrechte, geht sie auf `offen` zurück. Geprüft werden nur Dateien, die dieser Lauf verändert hat, damit manuelle Änderungen des Menschen nicht als Verstoß gelten.
-- **`redo NN`:** Verwirft alle uncommitteten Änderungen (`git reset --hard`, `git clean -fd`), entfernt Protokolle und Sessions der Nummer und löscht den Branch, wenn er keine Commits enthält. Danach startet die Phase neu. Ignorierte Dateien wie die Logs bleiben.
+- **Regelverstoß:** Schreibt eine Phase außerhalb der Rechte oder verweigert der Agent einen Schreibzugriff, bleibt sie offen und der Verstoß wird als `pending` gespeichert. `grant` gibt Dateien temporär (für diese Phase) oder dauerhaft (in `permissions.json`) frei und prüft danach neu. Verweigerte Zugriffe führen nach der Freigabe zur Fortsetzung des Agenten (`continuePhase`). Die Deny-Liste bleibt auch mit Freigabe hart.
+- **`redo NN`:** Verwirft alle uncommitteten Änderungen (`git reset --hard`, `git clean -fd`), entfernt Protokolle, Sessions, temporäre Freigaben und offene Verstöße der Nummer und löscht den Branch, wenn er keine Commits enthält. Danach startet die Phase neu. Ignorierte Dateien wie die Logs bleiben.
 - **`back NN <phase>`:** Setzt die Phase und alle späteren auf `offen`. Committet nur die Story-Datei als `NN: zurück zu <phase>`.
 
 ## Pfad-Durchsetzung

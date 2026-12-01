@@ -39,7 +39,7 @@ export const WRITE_RULES: Record<RoleId, WriteRule> = {
 };
 
 /** Vertragsbefehle und lesendes Git. Git-Schreiboperationen führt allein die Engine aus. */
-const NPM_CONTRACT = /^npm (run )?(test|typecheck|lint)$/;
+const NPM_CONTRACT = /^npm (run )?(test|typecheck|lint|build)$/;
 const GIT_READ = /^git (status|diff|log)( [\w\-./:@ ]*)?$/;
 const BASH_RULES: Record<RoleId, RegExp[]> = {
   entwurf: [GIT_READ],
@@ -65,17 +65,57 @@ export function violations(role: RoleId, files: string[], extraWrite: string[] =
   return files.filter((f) => !isWriteAllowed(role, f, extraWrite));
 }
 
+/** Ausdrücklich verboten (Deny-Liste). Eine Freigabe hilft hier nicht. */
+export function isForbidden(role: RoleId, relPath: string): boolean {
+  return WRITE_RULES[role].deny.some((g) => matchesGlob(relPath, g));
+}
+
+/** Begründung für Menschen, warum eine Datei nicht geschrieben werden darf. */
+export function explainViolation(role: RoleId, relPath: string): string {
+  if (isForbidden(role, relPath)) {
+    return `ausdrücklich verboten für Rolle "${role}" (Testdateien gehören dem Testentwickler)`;
+  }
+  const write = WRITE_RULES[role].write;
+  const erlaubt = write.length > 0 ? write.join(", ") : "nichts";
+  return `nicht in den Schreibrechten der Rolle "${role}" (erlaubt: ${erlaubt})`;
+}
+
+/** Dauerhafte Freigaben je Rolle. Liegt im Repo und wird mit dem Phasen-Commit committet. */
+export const PERMISSIONS_REL = "packages/workflow/permissions.json";
+export type Permissions = Partial<Record<RoleId, string[]>>;
+
+const ROLE_IDS: RoleId[] = ["entwurf", "architekt", "testentwickler", "entwickler"];
+
+export function parsePermissions(text: string): Permissions {
+  if (text.trim() === "") return {};
+  const data: unknown = JSON.parse(text);
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new Error(`${PERMISSIONS_REL}: erwartet ein Objekt Rolle → Muster.`);
+  }
+  const result: Permissions = {};
+  for (const [role, globs] of Object.entries(data)) {
+    if (!ROLE_IDS.includes(role as RoleId)) throw new Error(`${PERMISSIONS_REL}: unbekannte Rolle "${role}".`);
+    if (!Array.isArray(globs) || !globs.every((g) => typeof g === "string")) {
+      throw new Error(`${PERMISSIONS_REL}: Rolle "${role}" braucht eine Liste von Mustern.`);
+    }
+    result[role as RoleId] = globs;
+  }
+  return result;
+}
+
 export function isBashAllowed(role: RoleId, command: string): boolean {
   if (!command || SHELL_META.test(command)) return false;
   return BASH_RULES[role].some((re) => re.test(command));
 }
 
-export type ToolDecision = { behavior: "allow" } | { behavior: "deny"; message: string };
+export type ToolDecision =
+  | { behavior: "allow" }
+  | { behavior: "deny"; message: string; /** Bei verweigertem Schreibzugriff: der relative Pfad. */ path?: string };
 
 const READ_TOOLS = new Set(["Read", "Grep", "Glob"]);
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const ALLOW: ToolDecision = { behavior: "allow" };
-const deny = (message: string): ToolDecision => ({ behavior: "deny", message });
+const deny = (message: string, path?: string): ToolDecision => ({ behavior: "deny", message, path });
 
 /** Entscheidung für einen Tool-Aufruf des Agenten (Ebene 1 der Pfad-Durchsetzung). */
 export function decideTool(
@@ -96,7 +136,7 @@ export function decideTool(
     }
     return isWriteAllowed(role, rel, extraWrite)
       ? ALLOW
-      : deny(`Rolle "${role}" darf ${rel} nicht schreiben.`);
+      : deny(`Rolle "${role}" darf ${rel} nicht schreiben.`, rel);
   }
 
   if (toolName === "Bash") {
