@@ -59,6 +59,64 @@ Bei `run` muss das Arbeitsverzeichnis sauber sein. Liegt eine wartende Phase vor
 
 Beispiel: `npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 05 --reasoning`
 
+## Freigaben: Beispiel
+
+Ein Beispiel, wie eine Freigabe in der Praxis aussieht. Der Architekt soll ein Glossar nach `docs/glossar.md` schreiben. Die Rolle `architekt` darf aber nur `docs/specs/**`, `ARCHITECTURE.md`, `packages/*/ARCHITECTURE.md` und `packages/*/docs/**` schreiben. Die Phase bleibt deshalb offen:
+
+```
+Phase "spezifikation" verletzt die Schreibrechte (Rolle "architekt"), sie bleibt offen:
+  docs/glossar.md
+      nicht in den Schreibrechten der Rolle "architekt" (erlaubt: docs/specs/**, ARCHITECTURE.md, packages/*/ARCHITECTURE.md, packages/*/docs/**)
+```
+
+Mit `grant` (oder der interaktiven Abfrage bei `run`) gibst du die Datei frei:
+
+```
+  docs/glossar.md: [t] temporär, [d] dauerhaft, [n] nein: d
+    Muster [docs/**]: 
+```
+
+- `t` gilt nur für diese Phase. Die Freigabe liegt in `.workflow/grants/` und ist nicht versioniert.
+- `d` schreibt die Freigabe in `permissions.json`. Sie gilt für alle künftigen Läufe und geht mit dem Phasen-Commit ein.
+- Das Muster ist ein Glob relativ zum Projekt-Root. Der Vorschlag `docs/**` erlaubt alles unter `docs/`. Mit `docs/glossar.md` erlaubst du nur diese eine Datei.
+
+Dieselbe Freigabe nicht interaktiv. `grant` braucht einen offenen Verstoß, der durch `run` entsteht. Die Reihenfolge ist deshalb: Lauf, Freigabe, Freigabe der Phase.
+
+```bash
+npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 05                                  # Verstoß entsteht, Phase bleibt offen
+npx --prefix packages/workflow tsx packages/workflow/src/cli.ts grant 05 "docs/glossar.md" --dauerhaft  # Freigabe in permissions.json
+npx --prefix packages/workflow tsx packages/workflow/src/cli.ts approve 05                              # Phase freigeben und committen
+```
+
+Das Ergebnis steht danach in `packages/workflow/permissions.json`:
+
+```json
+{
+  "architekt": ["docs/glossar.md"]
+}
+```
+
+### Permissions direkt von Hand eintragen
+
+`permissions.json` ist eine normale JSON-Datei. Die Engine liest sie bei jedem Lauf neu. Du kannst eine Freigabe also auch ohne offenen Verstoß eintragen, etwa für ein Muster, das du vorab kennst:
+
+```json
+{
+  "entwickler": ["packages/workflow/src/**"]
+}
+```
+
+Dabei gilt:
+
+- **Rollen:** nur `entwurf`, `architekt`, `testentwickler` oder `entwickler`. Andere Schlüssel lassen die Engine mit „unbekannte Rolle“ abbrechen.
+- **Form:** je Rolle eine Liste von Mustern, z. B. `["docs/**", "packages/*/src/**"]`.
+- **Deny-Liste:** Dateien, die die Deny-Liste einer Rolle treffen, bleiben gesperrt, auch mit Eintrag. Für `entwickler` gilt das für `**/*.test.ts`, `**/__fixtures__/**` und `**/test/**`. Testdateien gehören dem Testentwickler.
+- **Die Story-Datei** `docs/stories/NN-*.md` lässt sich nicht freigeben.
+
+### „Kein offener Verstoß.“
+
+Diese Meldung kommt von `grant`, wenn für die Story kein offener Verstoß existiert (`.workflow/pending/NN.json` fehlt). `grant` gibt nur Dateien eines gemeldeten Verstoßes frei und schreibt keine Freigabe auf Vorrat. Willst du eine Freigabe ohne Verstoß vorab setzen, trage sie wie oben von Hand in `permissions.json` ein.
+
 ## Wenn etwas hängt
 
 - **"Arbeitsverzeichnis ist nicht sauber":** Committe oder verwirf die Änderungen (`redo`).
