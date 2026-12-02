@@ -1,1 +1,17 @@
-{}
+{
+  "entwickler": {
+    "write": [
+      "package.json",
+      ".dockerignore",
+      "container/**",
+      "container/lib/**"
+    ],
+    "bash": [
+      "chmod",
+      "docker",
+      "npm",
+      "git",
+      "BOMBERMAN_E2E=1"
+    ]
+  }
+}
