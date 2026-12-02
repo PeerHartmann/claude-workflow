@@ -80,42 +80,127 @@ export function explainViolation(role: RoleId, relPath: string): string {
   return `nicht in den Schreibrechten der Rolle "${role}" (erlaubt: ${erlaubt})`;
 }
 
-/** Dauerhafte Freigaben je Rolle. Liegt im Repo und wird mit dem Phasen-Commit committet. */
+/**
+ * Dauerhafte Freigaben je Rolle. Liegt im Repo und wird mit dem Phasen-Commit committet.
+ * Pro Rolle: Schreib-Globs (`write`) und Programmnamen für Bash-Befehle (`bash`).
+ */
 export const PERMISSIONS_REL = "packages/workflow/permissions.json";
-export type Permissions = Partial<Record<RoleId, string[]>>;
+
+export interface RolePermissions {
+  /** Glob-Muster relativ zum Projekt-Root, die die Rolle zusätzlich schreiben darf. */
+  write: string[];
+  /** Programmnamen (ohne Argumente), die die Rolle zusätzlich ausführen darf, z. B. `docker`. */
+  bash: string[];
+}
+export type Permissions = Partial<Record<RoleId, RolePermissions>>;
 
 const ROLE_IDS: RoleId[] = ["entwurf", "architekt", "testentwickler", "entwickler"];
 
+/**
+ * Liest permissions.json. Pro Rolle gibt es zwei Formen:
+ * - Liste: `["docs/glossar.md"]` nur Schreibrechte (ältere Form, bleibt gültig)
+ * - Objekt: `{ "write": [...], "bash": [...] }`, beide Schlüssel optional
+ */
 export function parsePermissions(text: string): Permissions {
   if (text.trim() === "") return {};
   const data: unknown = JSON.parse(text);
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    throw new Error(`${PERMISSIONS_REL}: erwartet ein Objekt Rolle → Muster.`);
+    throw new Error(`${PERMISSIONS_REL}: erwartet ein Objekt Rolle → Freigaben.`);
   }
   const result: Permissions = {};
-  for (const [role, globs] of Object.entries(data)) {
+  for (const [role, value] of Object.entries(data)) {
     if (!ROLE_IDS.includes(role as RoleId)) throw new Error(`${PERMISSIONS_REL}: unbekannte Rolle "${role}".`);
-    if (!Array.isArray(globs) || !globs.every((g) => typeof g === "string")) {
-      throw new Error(`${PERMISSIONS_REL}: Rolle "${role}" braucht eine Liste von Mustern.`);
+    const where = `${PERMISSIONS_REL}: Rolle "${role}"`;
+    if (Array.isArray(value)) {
+      result[role as RoleId] = { write: stringList(value, `${where} (write)`), bash: [] };
+      continue;
     }
-    result[role as RoleId] = globs;
+    if (typeof value !== "object" || value === null) {
+      throw new Error(`${where} braucht eine Liste von Mustern oder ein Objekt mit "write" und/oder "bash".`);
+    }
+    const allowedKeys = ["write", "bash"];
+    const unknown = Object.keys(value).find((k) => !allowedKeys.includes(k));
+    if (unknown) throw new Error(`${where}: unbekannter Schlüssel "${unknown}" (erlaubt: write, bash).`);
+    const obj = value as Record<string, unknown>;
+    result[role as RoleId] = {
+      write: obj.write === undefined ? [] : stringList(obj.write, `${where} (write)`),
+      bash: obj.bash === undefined ? [] : stringList(obj.bash, `${where} (bash)`),
+    };
   }
   return result;
 }
 
-export function isBashAllowed(role: RoleId, command: string): boolean {
-  if (!command || SHELL_META.test(command)) return false;
-  return BASH_RULES[role].some((re) => re.test(command));
+function stringList(value: unknown, where: string): string[] {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    throw new Error(`${where} braucht eine Liste von Zeichenketten.`);
+  }
+  return value;
+}
+
+/**
+ * Schreibt permissions.json. Rollen ohne Bash-Freigabe bleiben in der Listenform,
+ * damit die Datei bei reinen Schreibfreigaben so aussieht wie bisher.
+ */
+export function serializePermissions(perms: Permissions): string {
+  const out: Record<string, string[] | RolePermissions> = {};
+  for (const role of ROLE_IDS) {
+    const p = perms[role];
+    if (!p) continue;
+    out[role] = p.bash.length === 0 ? p.write : { write: p.write, bash: p.bash };
+  }
+  return `${JSON.stringify(out, null, 2)}\n`;
+}
+
+/**
+ * Befehle, die kein Agent ausführen darf, auch nicht nach einer Freigabe.
+ * Keine Rückfrage, keine Freigabe: `git push` bleibt verboten.
+ */
+const NEVER_ALLOWED: RegExp[] = [/^git\b.*\bpush\b/];
+
+export function isNeverAllowed(command: string): boolean {
+  const trimmed = command.trim();
+  return NEVER_ALLOWED.some((re) => re.test(trimmed));
+}
+
+/** Ein Befehl ohne Verkettung, Umleitung oder Substitution. Nur solche Befehle lassen sich dauerhaft freigeben. */
+export function isPlainCommand(command: string): boolean {
+  return command !== "" && !SHELL_META.test(command);
+}
+
+/** Programmname eines Befehls: das erste Wort. */
+export function commandName(command: string): string {
+  return command.trim().split(/\s+/)[0] ?? "";
+}
+
+/**
+ * Erlaubt ist, was die Vertragsregeln der Rolle abdecken oder was der Mensch
+ * als Programm (`extraBash`) freigegeben hat. Verkettungen bleiben immer verboten.
+ */
+export function isBashAllowed(role: RoleId, command: string, extraBash: string[] = []): boolean {
+  if (!isPlainCommand(command) || isNeverAllowed(command)) return false;
+  if (BASH_RULES[role].some((re) => re.test(command))) return true;
+  return extraBash.includes(commandName(command));
 }
 
 export type ToolDecision =
   | { behavior: "allow" }
-  | { behavior: "deny"; message: string; /** Bei verweigertem Schreibzugriff: der relative Pfad. */ path?: string };
+  | {
+      behavior: "deny";
+      message: string;
+      /** Bei verweigertem Schreibzugriff: der relative Pfad. */
+      path?: string;
+      /** Bei verweigertem Bash-Befehl: der vollständige Befehl, damit der Mensch entscheiden kann. */
+      command?: string;
+    };
 
 const READ_TOOLS = new Set(["Read", "Grep", "Glob"]);
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const ALLOW: ToolDecision = { behavior: "allow" };
-const deny = (message: string, path?: string): ToolDecision => ({ behavior: "deny", message, path });
+const deny = (message: string, extra: { path?: string; command?: string } = {}): ToolDecision => ({
+  behavior: "deny",
+  message,
+  ...extra,
+});
 
 /** Entscheidung für einen Tool-Aufruf des Agenten (Ebene 1 der Pfad-Durchsetzung). */
 export function decideTool(
@@ -124,6 +209,7 @@ export function decideTool(
   input: Record<string, unknown>,
   root: string,
   extraWrite: string[] = [],
+  extraBash: string[] = [],
 ): ToolDecision {
   if (READ_TOOLS.has(toolName)) return ALLOW;
 
@@ -136,14 +222,15 @@ export function decideTool(
     }
     return isWriteAllowed(role, rel, extraWrite)
       ? ALLOW
-      : deny(`Rolle "${role}" darf ${rel} nicht schreiben.`, rel);
+      : deny(`Rolle "${role}" darf ${rel} nicht schreiben.`, { path: rel });
   }
 
   if (toolName === "Bash") {
     const command = typeof input.command === "string" ? input.command.trim() : "";
-    return isBashAllowed(role, command)
-      ? ALLOW
-      : deny(`Befehl nicht erlaubt für Rolle "${role}": ${command}`);
+    if (isBashAllowed(role, command, extraBash)) return ALLOW;
+    // Grundsätzlich verbotene Befehle gehen nicht in die Rückfrage.
+    if (isNeverAllowed(command)) return deny(`Befehl ist für Agenten grundsätzlich verboten: ${command}`);
+    return deny(`Befehl nicht erlaubt für Rolle "${role}": ${command}`, { command });
   }
 
   return deny(`Werkzeug "${toolName}" ist für Rolle "${role}" nicht freigegeben.`);

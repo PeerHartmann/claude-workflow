@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  commandName,
   decideTool,
   explainViolation,
   isBashAllowed,
   isForbidden,
+  isNeverAllowed,
+  isPlainCommand,
   parsePermissions,
+  serializePermissions,
   violations,
 } from "../src/rules.js";
 
@@ -80,6 +84,55 @@ describe("isBashAllowed", () => {
   });
 });
 
+describe("Befehlsfreigaben", () => {
+  it("erlaubt einen freigegebenen Programmnamen mit beliebigen Argumenten", () => {
+    expect(isBashAllowed("entwickler", "docker compose up -d", ["docker"])).toBe(true);
+    expect(isBashAllowed("entwickler", "docker", ["docker"])).toBe(true);
+    expect(isBashAllowed("entwickler", "podman ps", ["docker"])).toBe(false);
+  });
+
+  it("lässt Verkettung auch bei freigegebenem Programm nicht zu", () => {
+    expect(isBashAllowed("entwickler", "docker ps; rm -rf x", ["docker"])).toBe(false);
+    expect(isBashAllowed("entwickler", "docker ps > out.txt", ["docker"])).toBe(false);
+    expect(isBashAllowed("entwickler", "docker $(id)", ["docker"])).toBe(false);
+  });
+
+  it("git push bleibt auch mit Freigabe verboten und wird nicht erfragt", () => {
+    expect(isBashAllowed("entwickler", "git push", ["git"])).toBe(false);
+    expect(isBashAllowed("entwickler", "git -C packages/x push origin main", ["git"])).toBe(false);
+    expect(decideTool("entwickler", "Bash", { command: "git push" }, ROOT, [], ["git"])).toEqual({
+      behavior: "deny",
+      message: "Befehl ist für Agenten grundsätzlich verboten: git push",
+    });
+    expect(isNeverAllowed("git log --oneline")).toBe(false);
+  });
+
+  it("Freigabe gilt pro Rolle, nicht für andere", () => {
+    expect(isBashAllowed("architekt", "docker ps", [])).toBe(false);
+  });
+
+  it("commandName nimmt das erste Wort, isPlainCommand erkennt Shell-Metazeichen", () => {
+    expect(commandName("  docker compose up -d ")).toBe("docker");
+    expect(isPlainCommand("docker compose up -d")).toBe(true);
+    expect(isPlainCommand("docker ps && x")).toBe(false);
+  });
+
+  it("decideTool liefert den Befehl im Deny, damit der Mensch entscheiden kann", () => {
+    expect(decideTool("entwickler", "Bash", { command: "docker ps" }, ROOT)).toEqual({
+      behavior: "deny",
+      message: 'Befehl nicht erlaubt für Rolle "entwickler": docker ps',
+      command: "docker ps",
+    });
+    expect(decideTool("entwickler", "Bash", { command: "docker ps" }, ROOT, [], ["docker"])).toEqual({
+      behavior: "allow",
+    });
+  });
+
+  it("decideTool meldet verweigerte Schreibzugriffe weiterhin über den Pfad", () => {
+    expect(decideTool("entwickler", "Write", { file_path: "a.test.ts" }, ROOT)).toMatchObject({ path: "a.test.ts" });
+  });
+});
+
 describe("decideTool", () => {
   it("erlaubt Lesezugriffe überall", () => {
     expect(decideTool("architekt", "Read", { file_path: "packages/backend/src/a.ts" }, ROOT)).toEqual({
@@ -109,7 +162,37 @@ describe("decideTool", () => {
 describe("dauerhafte Freigaben", () => {
   it("parsePermissions liest Rollen und Muster, leerer Text ist leer", () => {
     expect(parsePermissions("")).toEqual({});
-    expect(parsePermissions('{"entwickler":["container/**"]}')).toEqual({ entwickler: ["container/**"] });
+    expect(parsePermissions('{"entwickler":["container/**"]}')).toEqual({
+      entwickler: { write: ["container/**"], bash: [] },
+    });
+  });
+
+  it("parsePermissions liest die Objektform mit write und bash, beide Schlüssel optional", () => {
+    expect(
+      parsePermissions('{"entwickler":{"write":["container/**"],"bash":["docker"]},"architekt":{"bash":["make"]}}'),
+    ).toEqual({
+      entwickler: { write: ["container/**"], bash: ["docker"] },
+      architekt: { write: [], bash: ["make"] },
+    });
+  });
+
+  it("parsePermissions lehnt unbekannte Schlüssel im Objekt ab", () => {
+    expect(() => parsePermissions('{"entwickler":{"shell":["x"]}}')).toThrow('unbekannter Schlüssel "shell"');
+  });
+
+  it("serializePermissions schreibt reine Schreibrechte als Liste, Bash-Freigaben als Objekt", () => {
+    const text = serializePermissions({
+      architekt: { write: ["docs/glossar.md"], bash: [] },
+      entwickler: { write: ["container/**"], bash: ["docker"] },
+    });
+    expect(JSON.parse(text)).toEqual({
+      architekt: ["docs/glossar.md"],
+      entwickler: { write: ["container/**"], bash: ["docker"] },
+    });
+    expect(parsePermissions(text)).toEqual({
+      architekt: { write: ["docs/glossar.md"], bash: [] },
+      entwickler: { write: ["container/**"], bash: ["docker"] },
+    });
   });
 
   it("parsePermissions lehnt unbekannte Rollen und falsche Typen ab", () => {

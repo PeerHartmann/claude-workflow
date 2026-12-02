@@ -2,11 +2,12 @@
 import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { createSdkRunner } from "./agent.js";
+import { type CommandAnswer, type CommandQuestion, createSdkRunner } from "./agent.js";
 import { createGit } from "./git.js";
 import { Engine, type Grant, type RunOutcome } from "./engine.js";
 import { PHASES } from "./phases.js";
 import { consoleProgress } from "./progress.js";
+import { PERMISSIONS_REL } from "./rules.js";
 import { nextPhase } from "./story.js";
 
 type Verstoss = Extract<RunOutcome, { kind: "verstoss" }>;
@@ -37,6 +38,11 @@ const { positionals, values } = parseArgs({
 });
 const [command, nn, arg] = positionals;
 
+type Ask = (q: string) => Promise<string>;
+
+/** Das Eingabefenster; existiert nur während eines Befehls (siehe main). */
+let prompt: Ask | undefined;
+
 const root = process.cwd();
 const engine = new Engine({
   root,
@@ -44,9 +50,35 @@ const engine = new Engine({
   agent: createSdkRunner(),
   reasoning: values.reasoning,
   progress: consoleProgress({ live: !values.leise }),
+  // Ohne Terminal (z. B. Pipe) gibt es niemanden zum Fragen: dann wird abgelehnt.
+  askCommand: process.stdin.isTTY ? askCommand : undefined,
 });
 
-type Ask = (q: string) => Promise<string>;
+/**
+ * Zeigt dem Menschen einen Befehl, den ein Agent ausführen will. Antworten:
+ * e = einmal erlauben, d = dauerhaft erlauben (nur bei einfachen Befehlen), n = verbieten.
+ */
+async function askCommand(q: CommandQuestion): Promise<CommandAnswer> {
+  if (!prompt) return "deny";
+  console.log(`\nRolle "${q.role}" will diesen Befehl ausführen:\n  ${q.command}`);
+  if (!q.canPersist) {
+    const answer = (await prompt("  [e] einmal erlauben, [n] verbieten (dauerhaft nicht möglich, Verkettung/Umleitung): "))
+      .trim()
+      .toLowerCase();
+    return answer === "e" ? "once" : "deny";
+  }
+  const answer = (
+    await prompt(`  [e] einmal erlauben, [d] dauerhaft erlauben ("${q.name}" mit allen Argumenten), [n] verbieten: `)
+  )
+    .trim()
+    .toLowerCase();
+  if (answer === "e") return "once";
+  if (answer === "d") {
+    console.log(`Dauerhaft: "${q.name}" steht ab jetzt in ${PERMISSIONS_REL}.`);
+    return "always";
+  }
+  return "deny";
+}
 
 function describe(outcome: RunOutcome): string {
   switch (outcome.kind) {
@@ -196,6 +228,7 @@ async function main(): Promise<void> {
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const ask: Ask = (q) => rl.question(q);
+  prompt = ask;
   try {
     switch (command) {
       case "neu": {
@@ -261,6 +294,7 @@ async function main(): Promise<void> {
         process.exitCode = 1;
     }
   } finally {
+    prompt = undefined;
     rl.close();
   }
 }

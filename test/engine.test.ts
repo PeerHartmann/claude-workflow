@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { AgentRequest, AgentRunner } from "../src/agent.js";
+import type { AgentRequest, AgentRunner, CommandAnswer, CommandQuestion } from "../src/agent.js";
 import { Engine } from "../src/engine.js";
 import { createGit } from "../src/git.js";
 import type { RoleId } from "../src/phases.js";
@@ -469,5 +469,91 @@ describe("Engine: Regelverstoß und Freigabe", () => {
     const { engine } = setup({ architekt: SPEC });
     await engine.run("01");
     await expect(engine.grant("01", [{ pattern: "x/**", scope: "temporaer" }])).rejects.toThrow("Kein offener Verstoß");
+  });
+});
+
+describe("Engine: Befehlsfreigabe", () => {
+  /**
+   * Agent, der in jedem Lauf den Befehl `command` ausführen will und die Antwort des Menschen
+   * über `askCommand` der Engine erhält. `answers` liefert die Antworten der Reihe nach.
+   */
+  function setupCommand(command: string, answers: CommandAnswer[]) {
+    const root = createRepo();
+    const calls: AgentRequest[] = [];
+    const questions: CommandQuestion[] = [];
+    const received: (CommandAnswer | undefined)[] = [];
+    const agent: AgentRunner = {
+      async run(req) {
+        calls.push(req);
+        const question: CommandQuestion = {
+          role: req.role,
+          command,
+          name: command.split(" ")[0],
+          canPersist: !/[;&|`$<>()\\\n]/.test(command),
+        };
+        const answer = await req.askCommand?.(question);
+        received.push(answer);
+        return { text: "ok", sessionId: `s-${calls.length}`, costUsd: 0, durationMs: 1, reasoning: [], denied: [] };
+      },
+    };
+    const engine = new Engine({
+      root,
+      git: createGit(root),
+      agent,
+      askCommand: async (q) => {
+        questions.push(q);
+        return answers.shift() ?? "deny";
+      },
+    });
+    return { root, engine, calls, questions, received };
+  }
+
+  it("dauerhaft erlaubt schreibt den Programmnamen in permissions.json und gilt im nächsten Lauf", async () => {
+    const { root, engine, calls, questions } = setupCommand("docker compose up -d", ["always"]);
+    await engine.run("01");
+
+    expect(questions[0]).toEqual({ role: "architekt", command: "docker compose up -d", name: "docker", canPersist: true });
+    expect(JSON.parse(read(root, "packages/workflow/permissions.json"))).toEqual({
+      architekt: { write: [], bash: ["docker"] },
+    });
+    expect(calls[0].extraBash).toEqual([]);
+
+    // Ein weiterer Lauf derselben Rolle bekommt den Programmnamen mit.
+    await engine.nachbessern("01", "weiter");
+    expect(calls[1].extraBash).toEqual(["docker"]);
+  });
+
+  it("redo verwirft die Phase, aber nicht die dauerhafte Freigabe", async () => {
+    const { root, engine } = setupCommand("docker ps", ["always"]);
+    await engine.run("01");
+    await engine.redo("01");
+
+    expect(JSON.parse(read(root, "packages/workflow/permissions.json"))).toEqual({
+      architekt: { write: [], bash: ["docker"] },
+    });
+  });
+
+  it("einmal erlauben speichert nichts", async () => {
+    const { root, engine, received } = setupCommand("docker ps", ["once"]);
+    await engine.run("01");
+
+    expect(received).toEqual(["once"]);
+    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+  });
+
+  it("verbieten speichert nichts und reicht die Antwort an den Agenten", async () => {
+    const { root, engine, received } = setupCommand("docker ps", ["deny"]);
+    await engine.run("01");
+
+    expect(received).toEqual(["deny"]);
+    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+  });
+
+  it("dauerhaft ist bei verketteten Befehlen nicht möglich und wirkt wie einmal", async () => {
+    const { root, engine, received } = setupCommand("docker ps && rm -rf x", ["always"]);
+    await engine.run("01");
+
+    expect(received).toEqual(["once"]);
+    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
   });
 });

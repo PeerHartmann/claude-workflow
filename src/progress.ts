@@ -5,7 +5,8 @@ export type ProgressEvent =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; name: string; detail: string }
-  | { kind: "denied"; path: string };
+  | { kind: "denied"; path: string }
+  | { kind: "command-denied"; command: string };
 
 /** Kurzfassung eines abgeschlossenen Agentenlaufs. */
 export interface RunSummary {
@@ -58,6 +59,9 @@ export function consoleProgress(opts: { live?: boolean } = {}): Progress {
           break;
         case "denied":
           console.log(`  ! Schreibversuch verweigert: ${event.path}`);
+          break;
+        case "command-denied":
+          console.log(`  ! Befehl vom Menschen verboten: ${event.command}`);
           break;
       }
     },

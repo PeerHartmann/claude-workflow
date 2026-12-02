@@ -1,7 +1,7 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { RoleId } from "./phases.js";
 import type { ProgressEvent } from "./progress.js";
-import { decideTool } from "./rules.js";
+import { commandName, decideTool, isPlainCommand } from "./rules.js";
 
 /** Ausschnitt eines Inhaltsblocks aus einer Assistenten-Nachricht. */
 interface ContentBlock {
@@ -11,6 +11,20 @@ interface ContentBlock {
   name?: string;
   input?: Record<string, unknown>;
 }
+
+/** Frage an den Menschen, wenn der Agent einen nicht freigegebenen Befehl ausführen will. */
+export interface CommandQuestion {
+  role: RoleId;
+  /** Der vollständige Befehl, so wie der Agent ihn schicken will. */
+  command: string;
+  /** Programmname für eine dauerhafte Freigabe. */
+  name: string;
+  /** Ob eine dauerhafte Freigabe sinnvoll ist. Bei Verkettung oder Umleitung nicht. */
+  canPersist: boolean;
+}
+
+/** Antwort des Menschen: verbieten, einmal erlauben oder dauerhaft erlauben. */
+export type CommandAnswer = "deny" | "once" | "always";
 
 export interface AgentRequest {
   role: RoleId;
@@ -22,6 +36,13 @@ export interface AgentRequest {
   resume?: string;
   /** Zusätzliche Schreib-Globs für diesen Lauf. */
   extraWrite?: string[];
+  /** Programmnamen, die diese Rolle schon dauerhaft ausführen darf. */
+  extraBash?: string[];
+  /**
+   * Rückfrage an den Menschen bei einem nicht freigegebenen Befehl.
+   * Ohne Rückfrage wird der Befehl abgelehnt.
+   */
+  askCommand?: (question: CommandQuestion) => Promise<CommandAnswer>;
   /** Reasoning der Antworten zusammenfassen und zurückgeben. */
   reasoning?: boolean;
   /** Wird aufgerufen, sobald der Agent einen Text, Denkschritt, Tool-Aufruf oder verweigerten Schreibversuch meldet. */
@@ -55,6 +76,15 @@ export function createSdkRunner(): AgentRunner {
       let costUsd = 0;
       const reasoning: string[] = [];
       const denied: string[] = [];
+      // Befehle, die der Mensch in diesem Lauf erlaubt hat (einmal oder dauerhaft).
+      const approved = new Set<string>(req.extraBash ?? []);
+      // Rückfragen laufen nacheinander: der Agent kann mehrere Werkzeuge parallel anfragen.
+      let askQueue: Promise<unknown> = Promise.resolve();
+      const askHuman = (question: CommandQuestion): Promise<CommandAnswer> => {
+        const next = askQueue.then(() => req.askCommand!(question));
+        askQueue = next.catch(() => undefined);
+        return next;
+      };
       const stream = query({
         prompt: req.prompt,
         options: {
@@ -67,12 +97,34 @@ export function createSdkRunner(): AgentRunner {
           permissionMode: "default",
           allowedTools: ["Read", "Grep", "Glob"],
           canUseTool: async (toolName, input) => {
-            const decision = decideTool(req.role, toolName, input, req.cwd, req.extraWrite);
-            if (decision.behavior === "deny" && decision.path) {
+            const decision = decideTool(req.role, toolName, input, req.cwd, req.extraWrite, [...approved]);
+            if (decision.behavior === "allow") return decision;
+            if (decision.path) {
               req.onEvent?.({ kind: "denied", path: decision.path });
               if (!denied.includes(decision.path)) denied.push(decision.path);
+              return decision;
             }
-            return decision;
+            if (decision.command !== undefined && req.askCommand) {
+              const command = decision.command;
+              const name = commandName(command);
+              const answer = await askHuman({
+                role: req.role,
+                command,
+                name,
+                canPersist: isPlainCommand(command),
+              });
+              if (answer === "deny") {
+                req.onEvent?.({ kind: "command-denied", command });
+                return {
+                  behavior: "deny",
+                  message: `Der Mensch hat den Befehl abgelehnt: ${command}. Suche eine andere Lösung ohne diesen Befehl.`,
+                };
+              }
+              // "dauerhaft" gilt für den Rest des Laufs. "einmal" nur für diesen Aufruf.
+              if (answer === "always") approved.add(name);
+              return { behavior: "allow" };
+            }
+            return { behavior: "deny", message: decision.message, path: decision.path };
           },
         },
       });
