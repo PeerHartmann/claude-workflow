@@ -1,7 +1,7 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { RoleId } from "./phases.js";
 import type { ProgressEvent } from "./progress.js";
-import { commandName, decideTool, isPlainCommand } from "./rules.js";
+import { commandName, decideTool, isPlainCommand, type ProjectRules } from "./rules.js";
 
 /** Ausschnitt eines Inhaltsblocks aus einer Assistenten-Nachricht. */
 interface ContentBlock {
@@ -38,6 +38,8 @@ export interface AgentRequest {
   extraWrite?: string[];
   /** Programmnamen, die diese Rolle schon dauerhaft ausführen darf. */
   extraBash?: string[];
+  /** Schreibregeln des Zielprojekts (`workflow.json`). Ohne Angabe gelten die Standardregeln. */
+  rules?: ProjectRules;
   /**
    * Rückfrage an den Menschen bei einem nicht freigegebenen Befehl.
    * Ohne Rückfrage wird der Befehl abgelehnt.
@@ -97,7 +99,7 @@ export function createSdkRunner(): AgentRunner {
           permissionMode: "default",
           allowedTools: ["Read", "Grep", "Glob"],
           canUseTool: async (toolName, input) => {
-            const decision = decideTool(req.role, toolName, input, req.cwd, req.extraWrite, [...approved]);
+            const decision = decideTool(req.role, toolName, input, req.cwd, req.extraWrite, [...approved], req.rules);
             if (decision.behavior === "allow") return decision;
             if (decision.path) {
               req.onEvent?.({ kind: "denied", path: decision.path });

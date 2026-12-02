@@ -5,8 +5,12 @@ Führt das Vorgehensmodell aus `docs/phasen.md` aus: Spezifikation, Test, Implem
 Die Befehle laufen aus dem Repo-Root:
 
 ```bash
-npx --prefix packages/workflow tsx packages/workflow/src/cli.ts <befehl> <NN>
+workflow <befehl> <NN>
 ```
+
+## Installation
+
+`npm install` im Repo, danach `npm link`. Anschließend ist `workflow` im Terminal verfügbar und arbeitet auf dem aktuellen Verzeichnis, also auf dem Zielprojekt.
 
 ## Befehle
 
@@ -52,21 +56,21 @@ Bei `run` muss das Arbeitsverzeichnis sauber sein. Liegt eine wartende Phase vor
 - **Log:** `.workflow/logs/NN.jsonl`, eine Zeile pro Ereignis mit Kosten und Dauer. Die Datei ist nicht versioniert und dient der Fehlersuche.
 - **Entscheidungsprotokoll:** `.tmp/workflow/NN-phase.md`. Es ist nur für die Pause gedacht, ignoriert und wird bei der Freigabe gelöscht.
 - **Session:** `.workflow/sessions/NN-phase.json`. Darüber setzt `nachbessern` den Agenten fort.
-- **Freigaben:** temporär in `.workflow/grants/NN-phase.json` (nicht versioniert, mit der Phase gelöscht). Dauerhaft in `packages/workflow/permissions.json` (versioniert), für Schreibzugriffe wie für Befehle (siehe „Befehle freigeben“).
+- **Freigaben:** temporär in `.workflow/grants/NN-phase.json` (nicht versioniert, mit der Phase gelöscht). Dauerhaft in `permissions.json` (versioniert), für Schreibzugriffe wie für Befehle (siehe „Befehle freigeben“).
 - **Offener Verstoß:** `.workflow/pending/NN.json`, bis er freigegeben oder verworfen ist.
 - **Live-Anzeige:** Während eines Agentenlaufs zeigt die CLI Texte, Tool-Aufrufe und verweigerte Schreibversuche. Am Ende jedes Laufs folgt eine kurze Zusammenfassung. Mit `--leise` entfallen die einzelnen Schritte, die Zusammenfassung bleibt.
 - **Reasoning (optional):** Mit `--reasoning` schreibt die Engine das zusammengefasste Denken der Agenten nach `.workflow/logs/NN.reasoning.jsonl`, eine Zeile pro Agentenlauf. Ohne die Option entsteht die Datei nicht. Die API liefert nur eine Zusammenfassung des Denkens, nicht das vollständige.
 
-Beispiel: `npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 05 --reasoning`
+Beispiel: `workflow run 05 --reasoning`
 
 ## Freigaben: Beispiel
 
-Ein Beispiel, wie eine Freigabe in der Praxis aussieht. Der Architekt soll ein Glossar nach `docs/glossar.md` schreiben. Die Rolle `architekt` darf aber nur `docs/specs/**`, `ARCHITECTURE.md`, `packages/*/ARCHITECTURE.md` und `packages/*/docs/**` schreiben. Die Phase bleibt deshalb offen:
+Ein Beispiel, wie eine Freigabe in der Praxis aussieht. Der Architekt soll ein Glossar nach `docs/glossar.md` schreiben. Die Rolle `architekt` darf aber nur `docs/specs/**`, `ARCHITECTURE.md` und `docs/**` schreiben (Beispiel für eine Projektkonfiguration). Die Phase bleibt deshalb offen:
 
 ```
 Phase "spezifikation" verletzt die Schreibrechte (Rolle "architekt"), sie bleibt offen:
   docs/glossar.md
-      nicht in den Schreibrechten der Rolle "architekt" (erlaubt: docs/specs/**, ARCHITECTURE.md, packages/*/ARCHITECTURE.md, packages/*/docs/**)
+      nicht in den Schreibrechten der Rolle "architekt" (erlaubt: docs/specs/**, ARCHITECTURE.md)
 ```
 
 Mit `grant` (oder der interaktiven Abfrage bei `run`) gibst du die Datei frei:
@@ -83,12 +87,12 @@ Mit `grant` (oder der interaktiven Abfrage bei `run`) gibst du die Datei frei:
 Dieselbe Freigabe nicht interaktiv. `grant` braucht einen offenen Verstoß, der durch `run` entsteht. Die Reihenfolge ist deshalb: Lauf, Freigabe, Freigabe der Phase.
 
 ```bash
-npx --prefix packages/workflow tsx packages/workflow/src/cli.ts run 05                                  # Verstoß entsteht, Phase bleibt offen
-npx --prefix packages/workflow tsx packages/workflow/src/cli.ts grant 05 "docs/glossar.md" --dauerhaft  # Freigabe in permissions.json
-npx --prefix packages/workflow tsx packages/workflow/src/cli.ts approve 05                              # Phase freigeben und committen
+workflow run 05                                  # Verstoß entsteht, Phase bleibt offen
+workflow grant 05 "docs/glossar.md" --dauerhaft  # Freigabe in permissions.json
+workflow approve 05                              # Phase freigeben und committen
 ```
 
-Das Ergebnis steht danach in `packages/workflow/permissions.json`:
+Das Ergebnis steht danach in `permissions.json`:
 
 ```json
 {
@@ -102,7 +106,7 @@ Das Ergebnis steht danach in `packages/workflow/permissions.json`:
 
 ```json
 {
-  "entwickler": ["packages/workflow/src/**"]
+  "entwickler": ["lib/**"]
 }
 ```
 
@@ -145,7 +149,7 @@ Ohne Terminal (z. B. in einer Pipe) gibt es niemanden zum Fragen. Dann werden Be
 
 ### permissions.json: Beispiele
 
-Die Datei liegt unter `packages/workflow/permissions.json`. Oberste Ebene: Rollen. Pro Rolle ist der Wert entweder eine Liste (nur Schreibrechte) oder ein Objekt mit `write` und/oder `bash`. Beide Schlüssel sind optional.
+Die Datei liegt unter `permissions.json`. Oberste Ebene: Rollen. Pro Rolle ist der Wert entweder eine Liste (nur Schreibrechte) oder ein Objekt mit `write` und/oder `bash`. Beide Schlüssel sind optional.
 
 **1. Nur Schreibrechte (ältere Form, wie bisher):**
 
@@ -186,7 +190,7 @@ Die Datei liegt unter `packages/workflow/permissions.json`. Oberste Ebene: Rolle
     "bash": ["docker", "node"]
   },
   "testentwickler": {
-    "write": ["packages/*/test/**"]
+    "write": ["test/**"]
   }
 }
 ```
@@ -223,12 +227,27 @@ Hat die Rolle nur Bash-Freigaben und noch keine Schreibrechte, schreibt die Engi
 
 Wie bei den Schreibrechten kannst du den Programmnamen direkt eintragen, ohne dass vorher ein Befehl abgelehnt wurde. Der Eintrag muss dann eine Zeile unter der Rolle sein, wie in Beispiel 2 oben.
 
+## Projektregeln: workflow.json
+
+Das Tool arbeitet auf dem aktuellen Verzeichnis (dem Zielprojekt). Die Schreibrechte pro Rolle legt das Projekt in `workflow.json` im Projekt-Root fest. Fehlt die Datei, gelten die Standardregeln:
+
+```json
+{
+  "rollen": {
+    "architekt": { "write": ["docs/specs/**", "ARCHITECTURE.md"] },
+    "entwickler": { "write": ["src/**", "package.json"], "deny": ["**/*.test.*"] }
+  }
+}
+```
+
+Angegebene Felder ersetzen die Standardregeln der Rolle, nicht angegebene bleiben. Dauerhafte Befehlsfreigaben liegen weiter in `permissions.json`.
+
 ## Wenn etwas hängt
 
 - **"Arbeitsverzeichnis ist nicht sauber":** Committe oder verwirf die Änderungen (`redo`).
 - **"verletzt die Schreibrechte":** Eine Datei liegt außerhalb der Rechte der Rolle, oder der Agent hat einen Schreibzugriff verweigert bekommen. Die Engine nennt Datei und Grund. Die Phase bleibt offen, der Verstoß wird gespeichert.
   - Die Engine fragt dich je Datei: `[t]` temporär (nur diese Phase), `[d]` dauerhaft oder `[n]` nein. Das Muster schlägt die Engine vor (Ordner mit `/**`), du kannst es ändern.
-  - Dauerhafte Freigaben stehen in `packages/workflow/permissions.json` und gehen mit dem nächsten Phasen-Commit ein. Die Änderung ist in der Pause sichtbar.
+  - Dauerhafte Freigaben stehen in `permissions.json` und gehen mit dem nächsten Phasen-Commit ein. Die Änderung ist in der Pause sichtbar.
   - Ohne Freigabe: `redo` verwirft die Phase und startest sie neu.
   - Dateien der Deny-Liste (z. B. Testdateien für den Entwickler) und die Story-Datei lassen sich nicht freigeben.
   - Hat der Agent einen Schreibzugriff verweigert bekommen, setzt er nach der Freigabe die Phase fort.

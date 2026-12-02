@@ -1,42 +1,67 @@
 import { isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
 import type { RoleId } from "./phases.js";
 
-interface WriteRule {
+export interface WriteRule {
   write: string[];
   deny: string[];
 }
 
+/** Schreibrechte pro Rolle. Lesen ist überall erlaubt. */
+export type ProjectRules = Record<RoleId, WriteRule>;
+
 /** Für alle Rollen erlaubt: das Entscheidungsprotokoll (liegt in .tmp/, nie im Commit). */
 export const PROTOCOL_GLOB = ".tmp/workflow/**";
 
-/** Schreibrechte pro Rolle. Lesen ist überall erlaubt. */
-export const WRITE_RULES: Record<RoleId, WriteRule> = {
+/** Projektspezifische Regeln liegen im Zielprojekt in dieser Datei. Fehlt sie, gelten die Standardregeln. */
+export const PROJECT_RULES_REL = "workflow.json";
+
+/** Generische Standardregeln für ein Projekt mit Repo-Root-Aufbau. Ein Projekt überschreibt sie in `workflow.json`. */
+export const DEFAULT_RULES: ProjectRules = {
   // Die Story-Datei dieser Nummer kommt zur Laufzeit dazu (extraWrite).
   entwurf: { write: [], deny: [] },
-  architekt: {
-    write: [
-      "docs/specs/**",
-      "ARCHITECTURE.md",
-      "packages/*/ARCHITECTURE.md",
-      "packages/*/docs/**",
-    ],
-    deny: [],
-  },
-  testentwickler: {
-    write: ["**/*.test.ts", "**/__fixtures__/**", "**/test/**"],
-    deny: [],
-  },
+  architekt: { write: ["docs/specs/**", "ARCHITECTURE.md"], deny: [] },
+  testentwickler: { write: ["**/*.test.*", "**/__fixtures__/**", "**/test/**"], deny: [] },
   entwickler: {
-    write: [
-      "packages/*/src/**",
-      "packages/*/package.json",
-      "packages/*/tsconfig*.json",
-      "packages/*/vite.config.*",
-      "packages/*/vitest.config.*",
-    ],
-    deny: ["**/*.test.ts", "**/__fixtures__/**", "**/test/**"],
+    write: ["src/**", "package.json", "tsconfig*.json"],
+    deny: ["**/*.test.*", "**/__fixtures__/**", "**/test/**"],
   },
 };
+
+const ROLE_IDS_ALL: RoleId[] = ["entwurf", "architekt", "testentwickler", "entwickler"];
+
+/**
+ * Liest `workflow.json`. Angegebene Felder einer Rolle ersetzen die Standardregeln dieser Rolle,
+ * nicht angegebene Felder bleiben beim Standard. Form: `{ "rollen": { "<rolle>": { "write": [...], "deny": [...] } } }`.
+ */
+export function parseProjectRules(text: string): ProjectRules {
+  const rules: ProjectRules = structuredClone(DEFAULT_RULES);
+  if (text.trim() === "") return rules;
+  const data: unknown = JSON.parse(text);
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new Error(`${PROJECT_RULES_REL}: erwartet ein Objekt.`);
+  }
+  const rollen = (data as Record<string, unknown>).rollen;
+  if (rollen === undefined) return rules;
+  if (typeof rollen !== "object" || rollen === null || Array.isArray(rollen)) {
+    throw new Error(`${PROJECT_RULES_REL}: "rollen" erwartet ein Objekt Rolle → Regeln.`);
+  }
+  for (const [role, value] of Object.entries(rollen)) {
+    if (!ROLE_IDS_ALL.includes(role as RoleId)) throw new Error(`${PROJECT_RULES_REL}: unbekannte Rolle "${role}".`);
+    const where = `${PROJECT_RULES_REL}: Rolle "${role}"`;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`${where} erwartet ein Objekt mit "write" und/oder "deny".`);
+    }
+    const obj = value as Record<string, unknown>;
+    for (const key of ["write", "deny"] as const) {
+      if (obj[key] === undefined) continue;
+      if (!Array.isArray(obj[key]) || !(obj[key] as unknown[]).every((v) => typeof v === "string")) {
+        throw new Error(`${where} (${key}) braucht eine Liste von Zeichenketten.`);
+      }
+      rules[role as RoleId][key] = obj[key] as string[];
+    }
+  }
+  return rules;
+}
 
 /** Vertragsbefehle und lesendes Git. Git-Schreiboperationen führt allein die Engine aus. */
 const NPM_CONTRACT = /^npm (run )?(test|typecheck|lint|build)$/;
@@ -53,29 +78,39 @@ const SHELL_META = /[;&|`$<>()\\\n]/;
  * `extraWrite`: zusätzliche Globs, die nur für diesen Lauf gelten
  * (z. B. die Story-Datei der aktuellen Nummer in der Phase Entwurf).
  */
-export function isWriteAllowed(role: RoleId, relPath: string, extraWrite: string[] = []): boolean {
+export function isWriteAllowed(
+  role: RoleId,
+  relPath: string,
+  extraWrite: string[] = [],
+  rules: ProjectRules = DEFAULT_RULES,
+): boolean {
   if (matchesGlob(relPath, PROTOCOL_GLOB)) return true;
-  const rule = WRITE_RULES[role];
+  const rule = rules[role];
   if (rule.deny.some((g) => matchesGlob(relPath, g))) return false;
   return [...rule.write, ...extraWrite].some((g) => matchesGlob(relPath, g));
 }
 
 /** Dateien aus `files`, die die Rolle nicht schreiben darf. */
-export function violations(role: RoleId, files: string[], extraWrite: string[] = []): string[] {
-  return files.filter((f) => !isWriteAllowed(role, f, extraWrite));
+export function violations(
+  role: RoleId,
+  files: string[],
+  extraWrite: string[] = [],
+  rules: ProjectRules = DEFAULT_RULES,
+): string[] {
+  return files.filter((f) => !isWriteAllowed(role, f, extraWrite, rules));
 }
 
 /** Ausdrücklich verboten (Deny-Liste). Eine Freigabe hilft hier nicht. */
-export function isForbidden(role: RoleId, relPath: string): boolean {
-  return WRITE_RULES[role].deny.some((g) => matchesGlob(relPath, g));
+export function isForbidden(role: RoleId, relPath: string, rules: ProjectRules = DEFAULT_RULES): boolean {
+  return rules[role].deny.some((g) => matchesGlob(relPath, g));
 }
 
 /** Begründung für Menschen, warum eine Datei nicht geschrieben werden darf. */
-export function explainViolation(role: RoleId, relPath: string): string {
-  if (isForbidden(role, relPath)) {
+export function explainViolation(role: RoleId, relPath: string, rules: ProjectRules = DEFAULT_RULES): string {
+  if (isForbidden(role, relPath, rules)) {
     return `ausdrücklich verboten für Rolle "${role}" (Testdateien gehören dem Testentwickler)`;
   }
-  const write = WRITE_RULES[role].write;
+  const write = rules[role].write;
   const erlaubt = write.length > 0 ? write.join(", ") : "nichts";
   return `nicht in den Schreibrechten der Rolle "${role}" (erlaubt: ${erlaubt})`;
 }
@@ -84,7 +119,7 @@ export function explainViolation(role: RoleId, relPath: string): string {
  * Dauerhafte Freigaben je Rolle. Liegt im Repo und wird mit dem Phasen-Commit committet.
  * Pro Rolle: Schreib-Globs (`write`) und Programmnamen für Bash-Befehle (`bash`).
  */
-export const PERMISSIONS_REL = "packages/workflow/permissions.json";
+export const PERMISSIONS_REL = "permissions.json";
 
 export interface RolePermissions {
   /** Glob-Muster relativ zum Projekt-Root, die die Rolle zusätzlich schreiben darf. */
@@ -210,6 +245,7 @@ export function decideTool(
   root: string,
   extraWrite: string[] = [],
   extraBash: string[] = [],
+  rules: ProjectRules = DEFAULT_RULES,
 ): ToolDecision {
   if (READ_TOOLS.has(toolName)) return ALLOW;
 
@@ -220,7 +256,7 @@ export function decideTool(
     if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
       return deny(`Schreiben außerhalb des Projekts ist verboten: ${raw}`);
     }
-    return isWriteAllowed(role, rel, extraWrite)
+    return isWriteAllowed(role, rel, extraWrite, rules)
       ? ALLOW
       : deny(`Rolle "${role}" darf ${rel} nicht schreiben.`, { path: rel });
   }

@@ -12,8 +12,11 @@ import {
   isForbidden,
   isWriteAllowed,
   parsePermissions,
+  parseProjectRules,
   PERMISSIONS_REL,
+  PROJECT_RULES_REL,
   type Permissions,
+  type ProjectRules,
   serializePermissions,
   violations,
 } from "./rules.js";
@@ -199,7 +202,7 @@ export class Engine {
     await this.logReasoning(nn, def, res.reasoning);
 
     const changed = (await this.git.changedFiles()).filter((f) => !f.startsWith(".tmp/"));
-    const bad = violations(def.rolle, changed, [storyGlob]);
+    const bad = violations(def.rolle, changed, [storyGlob], await this.projectRules());
     const warnings = bad.map((f) => `Schreibrecht verletzt: ${f}`);
     if (bad.length > 0) await log.write({ event: "verstoss", phase: def.id, files: bad });
 
@@ -296,6 +299,7 @@ export class Engine {
       def.rolle,
       changedByAgent.filter((f) => f !== PERMISSIONS_REL),
       extraWrite,
+      await this.projectRules(),
     );
     if (bad.length > 0 || res.denied.length > 0) {
       const outcome = await this.verstoss(s, phase, def.rolle, unique([...bad, ...res.denied]), res.denied);
@@ -341,7 +345,7 @@ export class Engine {
     await this.log(nn).write({ event: "freigabe", phase: p.phase, grants });
 
     const extra = await this.effectiveWrite(nn, p.role, p.phase);
-    const remaining = violations(p.role, p.files, extra);
+    const remaining = violations(p.role, p.files, extra, await this.projectRules());
     if (remaining.length > 0) {
       return this.verstoss(s, p.phase, p.role, remaining, p.blocked, p.forbidden);
     }
@@ -377,9 +381,10 @@ export class Engine {
     forbiddenExtra: string[] = [],
   ): Promise<RunOutcome> {
     const all = unique(files);
+    const rules = await this.projectRules();
     const forbidden = unique([
       ...forbiddenExtra,
-      ...all.filter((f) => f === s.rel || f === PERMISSIONS_REL || isForbidden(role, f)),
+      ...all.filter((f) => f === s.rel || f === PERMISSIONS_REL || isForbidden(role, f, rules)),
     ]);
     const reasons = Object.fromEntries(
       all.map((f) => [
@@ -388,7 +393,7 @@ export class Engine {
           ? "Story-Datei gehört der Engine und darf nicht vom Agenten geändert werden"
           : f === PERMISSIONS_REL
             ? "Freigaben werden über den Befehl grant gesetzt, nicht vom Agenten"
-            : explainViolation(role, f),
+            : explainViolation(role, f, rules),
       ]),
     );
     const pending: PendingState = { phase, role, files: all, blocked: unique(blocked), forbidden, reasons };
@@ -426,6 +431,11 @@ export class Engine {
   private async temporaryGrants(nn: string, phase: string): Promise<string[]> {
     const raw = await readFileOrUndefined(join(this.root, GRANTS_DIR, `${nn}-${phase}.json`));
     return raw ? (JSON.parse(raw) as { patterns: string[] }).patterns : [];
+  }
+
+  /** Schreibregeln des Zielprojekts aus `workflow.json`, sonst die Standardregeln. */
+  private async projectRules(): Promise<ProjectRules> {
+    return parseProjectRules((await readFileOrUndefined(join(this.root, PROJECT_RULES_REL))) ?? "");
   }
 
   private async permissions(): Promise<Permissions> {
@@ -497,7 +507,7 @@ export class Engine {
     // Die Story-Datei gehört der Engine. Der Agent darf sie nicht verändern.
     const storyNow = await readFile(s.file, "utf8");
     const changed = (await this.git.changedFiles()).filter((f) => f !== s.rel && f !== PERMISSIONS_REL);
-    const bad = violations(def.rolle, changed, extraWrite);
+    const bad = violations(def.rolle, changed, extraWrite, await this.projectRules());
     if (storyNow !== s.text) bad.unshift(s.rel);
     if (bad.length > 0 || result.denied.length > 0) {
       return this.verstoss(s, phaseId, def.rolle, unique([...bad, ...result.denied]), result.denied);
@@ -593,6 +603,7 @@ export class Engine {
     const res = await this.opts.agent.run({
       ...req,
       extraBash: await this.effectiveBash(def.rolle),
+      rules: await this.projectRules(),
       askCommand: ask
         ? async (question) => {
             const raw = await ask(question);

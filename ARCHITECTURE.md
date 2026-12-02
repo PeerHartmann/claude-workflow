@@ -22,7 +22,7 @@ Zusätzliche Dateien zur Laufzeit:
 - `.tmp/workflow/NN-phase.md`: Entscheidungsprotokoll für die Pause. Ignoriert und nach Freigabe oder Verwerfen gelöscht.
 - `.workflow/pending/NN.json`: offener Regelverstoß einer Phase (Dateien, Gründe, verweigerte Schreibversuche). Bleibt über Neustarts der CLI erhalten.
 - `.workflow/grants/NN-phase.json`: temporäre Schreibfreigaben für diese Phase. Ignoriert, mit der Phase gelöscht.
-- `packages/workflow/permissions.json`: dauerhafte Freigaben je Rolle, für Schreibzugriffe (`write`) und Programmnamen (`bash`). Wird von `grant --dauerhaft` und von der Befehlsfrage (`d`) geschrieben und mit dem Phasen-Commit committet. Die Engine prüft die Datei, der Agent darf sie nicht schreiben. Format und Beispiele: `README.md`, Abschnitt „Befehle freigeben“.
+- `permissions.json`: dauerhafte Freigaben je Rolle, für Schreibzugriffe (`write`) und Programmnamen (`bash`). Wird von `grant --dauerhaft` und von der Befehlsfrage (`d`) geschrieben und mit dem Phasen-Commit committet. Die Engine prüft die Datei, der Agent darf sie nicht schreiben. Format und Beispiele: `README.md`, Abschnitt „Befehle freigeben“.
 - `.workflow/logs/NN.reasoning.jsonl`: zusammengefasstes Reasoning, nur mit `--reasoning`. Die Anforderung läuft über `thinking: { type: 'adaptive', display: 'summarized' }` im SDK. Die Engine gibt die Blöcke unverändert weiter und bewertet sie nicht.
 
 ## Zustand

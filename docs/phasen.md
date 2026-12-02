@@ -63,7 +63,7 @@ Die Entwicklung eines Features läuft in festen Phasen ab. Jede Phase hat eine k
 - Ablage der Userstories: zentral in `docs/stories/NN-slug.md`, die Nummerierung ist global und fortlaufend. Jede Story nennt im Kopf die betroffenen Pakete, z. B. `pakete: [backend, game, controller]`. So lassen sich Stories pro Modul filtern, ohne sie zu verschieben.
 - Die Dokumentation beschreibt den Soll-Stand nach der Umsetzung: Architektur, Schnittstellen (API), Datenmodell und das für Nutzer relevante Verhalten. Sie wird, soweit bekannt, vollständig in dieser Phase erstellt oder aktualisiert.
 - Nicht Teil der Dokumentation sind Implementierungsdetails. Diese werden als Docs-as-Code direkt im Code dokumentiert.
-- Ablage der Dokumentation: an den bestehenden Orten (`ARCHITECTURE.md`, `packages/*/ARCHITECTURE.md`).
+- Ablage der Dokumentation: an den bestehenden Orten (`ARCHITECTURE.md`).
 
 ## Rücksprünge
 

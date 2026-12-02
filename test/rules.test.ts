@@ -20,31 +20,31 @@ describe("violations", () => {
       violations("architekt", [
         "docs/specs/01-x.md",
         "ARCHITECTURE.md",
-        "packages/backend/ARCHITECTURE.md",
-        "packages/backend/src/a.ts",
+        "ARCHITECTURE.md",
+        "src/a.ts",
         "docs/stories/01-x.md",
       ]),
-    ).toEqual(["packages/backend/src/a.ts", "docs/stories/01-x.md"]);
+    ).toEqual(["src/a.ts", "docs/stories/01-x.md"]);
   });
 
   it("lässt den Testentwickler nur Testdateien schreiben", () => {
     expect(
-      violations("testentwickler", ["packages/backend/src/room.test.ts", "packages/backend/src/room.ts"]),
-    ).toEqual(["packages/backend/src/room.ts"]);
+      violations("testentwickler", ["src/room.test.ts", "src/room.ts"]),
+    ).toEqual(["src/room.ts"]);
   });
 
   it("verbietet dem Entwickler Testdateien, erlaubt Produktcode", () => {
     expect(
       violations("entwickler", [
-        "packages/backend/src/room.ts",
-        "packages/backend/src/room.test.ts",
-        "packages/backend/package.json",
-        "packages/backend/test/helper.ts",
+        "src/room.ts",
+        "src/room.test.ts",
+        "package.json",
+        "test/helper.ts",
         "docs/specs/01-x.md",
       ]),
     ).toEqual([
-      "packages/backend/src/room.test.ts",
-      "packages/backend/test/helper.ts",
+      "src/room.test.ts",
+      "test/helper.ts",
       "docs/specs/01-x.md",
     ]);
   });
@@ -135,17 +135,17 @@ describe("Befehlsfreigaben", () => {
 
 describe("decideTool", () => {
   it("erlaubt Lesezugriffe überall", () => {
-    expect(decideTool("architekt", "Read", { file_path: "packages/backend/src/a.ts" }, ROOT)).toEqual({
+    expect(decideTool("architekt", "Read", { file_path: "src/a.ts" }, ROOT)).toEqual({
       behavior: "allow",
     });
   });
 
   it("prüft Schreibzugriffe gegen die Rollenregeln", () => {
     expect(
-      decideTool("entwickler", "Edit", { file_path: `${ROOT}/packages/backend/src/a.ts` }, ROOT).behavior,
+      decideTool("entwickler", "Edit", { file_path: `${ROOT}/src/a.ts` }, ROOT).behavior,
     ).toBe("allow");
     expect(
-      decideTool("entwickler", "Write", { file_path: "packages/backend/src/a.test.ts" }, ROOT).behavior,
+      decideTool("entwickler", "Write", { file_path: "src/a.test.ts" }, ROOT).behavior,
     ).toBe("deny");
   });
 
@@ -211,13 +211,13 @@ describe("dauerhafte Freigaben", () => {
     expect(violations("entwickler", ["container/test/build.test.mjs"], ["container/**"])).toEqual([
       "container/test/build.test.mjs",
     ]);
-    expect(isForbidden("entwickler", "packages/backend/src/a.test.ts")).toBe(true);
+    expect(isForbidden("entwickler", "src/a.test.ts")).toBe(true);
     expect(isForbidden("entwickler", "container/Dockerfile")).toBe(false);
   });
 
   it("explainViolation nennt Grund und erlaubte Pfade", () => {
     expect(explainViolation("entwickler", "container/Dockerfile")).toContain('nicht in den Schreibrechten der Rolle "entwickler"');
-    expect(explainViolation("entwickler", "packages/backend/src/a.test.ts")).toContain("ausdrücklich verboten");
+    expect(explainViolation("entwickler", "src/a.test.ts")).toContain("ausdrücklich verboten");
   });
 });
 

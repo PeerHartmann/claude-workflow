@@ -79,7 +79,7 @@ function fakeAgent(actions: Partial<Record<RoleId, Action>>, denials: Partial<Re
 }
 
 const SPEC: Action = (r) => write(r.cwd, "docs/specs/01-test-story.md", "# Spec\n");
-const TEST_OK: Action = (r) => write(r.cwd, "packages/backend/src/room.test.ts", "test\n");
+const TEST_OK: Action = (r) => write(r.cwd, "src/room.test.ts", "test\n");
 
 function setup(actions: Partial<Record<RoleId, Action>>, reasoning = false, denials = {}) {
   const root = createRepo();
@@ -134,7 +134,7 @@ describe("Engine: Phasen der Story 01", () => {
     ({ root, engine, calls } = setup({
       architekt: (r) => {
         SPEC(r);
-        write(r.cwd, "packages/backend/src/room.ts", "// verboten\n");
+        write(r.cwd, "src/room.ts", "// verboten\n");
       },
     }));
 
@@ -144,10 +144,10 @@ describe("Engine: Phasen der Story 01", () => {
       kind: "verstoss",
       phase: "spezifikation",
       role: "architekt",
-      files: ["packages/backend/src/room.ts"],
+      files: ["src/room.ts"],
       blocked: [],
       forbidden: [],
-      reasons: { "packages/backend/src/room.ts": expect.stringContaining("Schreibrechten der Rolle") },
+      reasons: { "src/room.ts": expect.stringContaining("Schreibrechten der Rolle") },
     });
     expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: offen");
     expect(read(root, STORY_FILE)).not.toContain("wartet auf Freigabe");
@@ -156,7 +156,7 @@ describe("Engine: Phasen der Story 01", () => {
   it("verweigert den Start bei unsauberem Arbeitsverzeichnis", async () => {
     await engine.run("01");
     await engine.approve("01");
-    write(root, "packages/backend/src/unfertig.ts", "x\n");
+    write(root, "src/unfertig.ts", "x\n");
 
     await expect(engine.run("01")).rejects.toThrow("nicht sauber");
   });
@@ -181,7 +181,7 @@ describe("Engine: Phasen der Story 01", () => {
     ({ root, engine, calls } = setup({
       architekt: SPEC,
       testentwickler: TEST_OK,
-      entwickler: (r) => write(r.cwd, "packages/backend/src/room.ts", "export {};\n"),
+      entwickler: (r) => write(r.cwd, "src/room.ts", "export {};\n"),
     }));
 
     expect(await engine.run("01")).toEqual({ kind: "wartet", phase: "spezifikation" });
@@ -289,7 +289,7 @@ describe("Engine: Phasen der Story 01", () => {
   it("nachbessern mit Verstoß setzt die Phase zurück auf offen", async () => {
     await engine.run("01");
     ({ root, engine, calls } = setupExisting(root, {
-      architekt: (r) => write(r.cwd, "packages/backend/src/room.ts", "// verboten\n"),
+      architekt: (r) => write(r.cwd, "src/room.ts", "// verboten\n"),
     }));
     await engine.run("01").catch(() => undefined);
 
@@ -336,11 +336,11 @@ describe("Engine: Entwurf-Dialog", () => {
 
   it("meldet Schreibverstöße des Entwurfs als Warnung", async () => {
     const { engine } = setup({
-      entwurf: (r) => write(r.cwd, "packages/backend/src/room.ts", "// verboten\n"),
+      entwurf: (r) => write(r.cwd, "src/room.ts", "// verboten\n"),
     });
 
     const reply = await engine.dialogTurn("02");
-    expect(reply.warnings).toEqual(["Schreibrecht verletzt: packages/backend/src/room.ts"]);
+    expect(reply.warnings).toEqual(["Schreibrecht verletzt: src/room.ts"]);
   });
 
   it("redo verwirft den Entwurf, entfernt den leeren Branch und liefert den Dialog zurück", async () => {
@@ -374,16 +374,16 @@ function setupExisting(root: string, actions: Partial<Record<RoleId, Action>>) {
 describe("Engine: Regelverstoß und Freigabe", () => {
   const VERBOTEN: Action = (r) => {
     SPEC(r);
-    write(r.cwd, "packages/backend/src/room.ts", "// verboten\n");
+    write(r.cwd, "src/room.ts", "// verboten\n");
   };
-  const GRANT_TEMP = "packages/backend/src/**";
+  const GRANT_TEMP = "src/**";
 
   it("hält den Verstoß fest, auch nach erneutem Start", async () => {
     const { root, engine } = setup({ architekt: VERBOTEN });
     await engine.run("01");
 
     expect(await engine.pending("01")).toEqual(
-      expect.objectContaining({ phase: "spezifikation", files: ["packages/backend/src/room.ts"] }),
+      expect.objectContaining({ phase: "spezifikation", files: ["src/room.ts"] }),
     );
     expect(await engine.run("01")).toEqual(expect.objectContaining({ kind: "verstoss", phase: "spezifikation" }));
     expect(existsSync(join(root, ".workflow/pending/01.json"))).toBe(true);
@@ -398,7 +398,7 @@ describe("Engine: Regelverstoß und Freigabe", () => {
     expect(outcome).toEqual({ kind: "wartet", phase: "spezifikation" });
     expect(read(root, STORY_FILE)).toContain("- [ ] spezifikation: wartet auf Freigabe");
     expect(await engine.pending("01")).toBeUndefined();
-    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+    expect(existsSync(join(root, "permissions.json"))).toBe(false);
     expect(JSON.parse(read(root, ".workflow/grants/01-spezifikation.json"))).toEqual({ patterns: [GRANT_TEMP] });
   });
 
@@ -407,9 +407,9 @@ describe("Engine: Regelverstoß und Freigabe", () => {
     await engine.run("01");
     await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "dauerhaft" }]);
 
-    expect(JSON.parse(read(root, "packages/workflow/permissions.json"))).toEqual({ architekt: [GRANT_TEMP] });
+    expect(JSON.parse(read(root, "permissions.json"))).toEqual({ architekt: [GRANT_TEMP] });
     await engine.approve("01");
-    expect(git(root, ["show", "--name-only", "--format=", "HEAD"])).toContain("packages/workflow/permissions.json");
+    expect(git(root, ["show", "--name-only", "--format=", "HEAD"])).toContain("permissions.json");
     expect(existsSync(join(root, ".workflow/grants/01-spezifikation.json"))).toBe(false);
   });
 
@@ -417,15 +417,15 @@ describe("Engine: Regelverstoß und Freigabe", () => {
     const { engine } = setup({
       architekt: (r) => {
         SPEC(r);
-        write(r.cwd, "packages/backend/src/room.ts", "x\n");
-        write(r.cwd, "packages/game/src/main.ts", "y\n");
+        write(r.cwd, "src/room.ts", "x\n");
+        write(r.cwd, "lib/main.ts", "y\n");
       },
     });
     await engine.run("01");
 
     const outcome = await engine.grant("01", [{ pattern: GRANT_TEMP, scope: "temporaer" }]);
 
-    expect(outcome).toEqual(expect.objectContaining({ kind: "verstoss", files: ["packages/game/src/main.ts"] }));
+    expect(outcome).toEqual(expect.objectContaining({ kind: "verstoss", files: ["lib/main.ts"] }));
   });
 
   it("verweigerter Schreibversuch: nach Freigabe setzt der Agent die Phase fort", async () => {
@@ -513,7 +513,7 @@ describe("Engine: Befehlsfreigabe", () => {
     await engine.run("01");
 
     expect(questions[0]).toEqual({ role: "architekt", command: "docker compose up -d", name: "docker", canPersist: true });
-    expect(JSON.parse(read(root, "packages/workflow/permissions.json"))).toEqual({
+    expect(JSON.parse(read(root, "permissions.json"))).toEqual({
       architekt: { write: [], bash: ["docker"] },
     });
     expect(calls[0].extraBash).toEqual([]);
@@ -528,7 +528,7 @@ describe("Engine: Befehlsfreigabe", () => {
     await engine.run("01");
     await engine.redo("01");
 
-    expect(JSON.parse(read(root, "packages/workflow/permissions.json"))).toEqual({
+    expect(JSON.parse(read(root, "permissions.json"))).toEqual({
       architekt: { write: [], bash: ["docker"] },
     });
   });
@@ -538,7 +538,7 @@ describe("Engine: Befehlsfreigabe", () => {
     await engine.run("01");
 
     expect(received).toEqual(["once"]);
-    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+    expect(existsSync(join(root, "permissions.json"))).toBe(false);
   });
 
   it("verbieten speichert nichts und reicht die Antwort an den Agenten", async () => {
@@ -546,7 +546,7 @@ describe("Engine: Befehlsfreigabe", () => {
     await engine.run("01");
 
     expect(received).toEqual(["deny"]);
-    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+    expect(existsSync(join(root, "permissions.json"))).toBe(false);
   });
 
   it("dauerhaft ist bei verketteten Befehlen nicht möglich und wirkt wie einmal", async () => {
@@ -554,6 +554,6 @@ describe("Engine: Befehlsfreigabe", () => {
     await engine.run("01");
 
     expect(received).toEqual(["once"]);
-    expect(existsSync(join(root, "packages/workflow/permissions.json"))).toBe(false);
+    expect(existsSync(join(root, "permissions.json"))).toBe(false);
   });
 });
